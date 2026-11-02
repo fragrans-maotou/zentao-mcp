@@ -224,66 +224,243 @@ export function buildPhpFormData(data: Record<string, unknown>): URLSearchParams
   return params;
 }
 
-export async function postZentaoForm<T = unknown>(
-  path: string,
-  formData: Record<string, unknown>
-): Promise<T> {
+/** 禅道 Web 页面（非 REST）请求头：必须带 XHR 头，否则会被重定向到 SPA 框架页 */
+async function webHeaders(extra?: Record<string, string>) {
   const token = await ensureSessionToken();
-  const base = getBaseUrl();
-  const sep = path.includes("?") ? "&" : "?";
-  const url = `${base}${path.startsWith("/") ? path : `/${path}`}${sep}zentaosid=${token}`;
-
-  const bodyParams = buildPhpFormData(formData);
-
-  const res = await fetch(url, {
-    method: "POST",
+  return {
+    token,
     headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      "X-Requested-With": "XMLHttpRequest",
       Cookie: `zentaosid=${token};`,
       Token: token,
-    },
-    body: bodyParams.toString(),
-  });
+      "X-Requested-With": "XMLHttpRequest",
+      "User-Agent": "Mozilla/5.0 (zentao-mcp)",
+      ...extra,
+    } as Record<string, string>,
+  };
+}
 
-  const rawText = await res.text();
-  const cleanText = rawText.replace(/^\uFEFF/, "").trim();
+/** 禅道偶发挂起（hldaddmuti 等批量页尤其明显），统一加超时避免整次调用被拖死 */
+const DEFAULT_WEB_TIMEOUT_MS = 60_000;
+
+function webTimeoutMs(): number {
+  const raw = Number(process.env.ZENTAO_WEB_TIMEOUT_MS ?? DEFAULT_WEB_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_WEB_TIMEOUT_MS;
+}
+
+function webSignal(): AbortSignal | undefined {
+  return typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(webTimeoutMs()) : undefined;
+}
+
+/**
+ * 确认页给出的地址经常已经带安装前缀（`/zentao/story-delete-…`）。
+ * `webGetHtml` 还会再拼一次 `ZENTAO_BASE`，不先剥掉前缀就会请求到 `/zentao/zentao/…`。
+ */
+export function toWebPath(location: string, base = getBaseUrl()): string {
+  const raw = location.trim();
+  let pathAndQuery: string;
+  if (/^https?:\/\//i.test(raw)) {
+    const abs = new URL(raw);
+    pathAndQuery = `${abs.pathname}${abs.search}`;
+  } else {
+    pathAndQuery = raw.startsWith("/") ? raw : `/${raw}`;
+  }
+
+  let basePath = "";
+  try {
+    basePath = new URL(base).pathname.replace(/\/+$/, "");
+  } catch {
+    basePath = "";
+  }
+  if (
+    basePath &&
+    (pathAndQuery === basePath ||
+      pathAndQuery.startsWith(`${basePath}/`) ||
+      pathAndQuery.startsWith(`${basePath}?`))
+  ) {
+    pathAndQuery = pathAndQuery.slice(basePath.length) || "/";
+    if (!pathAndQuery.startsWith("/")) pathAndQuery = `/${pathAndQuery}`;
+  }
+  return pathAndQuery || "/";
+}
+
+/** 以 Web 会话 GET 一个禅道页面，返回 HTML 原文 */
+export async function webGetHtml(path: string): Promise<string> {
+  const { token, headers } = await webHeaders();
+  const base = getBaseUrl();
+  const fullPath = toWebPath(path, base);
+  const sep = fullPath.includes("?") ? "&" : "?";
+  const url = `${base}${fullPath}${sep}zentaosid=${token}`;
+
+  const res = await fetch(url, { headers, signal: webSignal() });
+  const text = (await res.text()).replace(/^\uFEFF/, "");
 
   if (res.status === 401 || res.status === 403) {
     clearSessionToken();
     throw new Error("Token 无效或已过期，请检查 ZENTAO_ACCOUNT、ZENTAO_PASSWORD 或调用 login 重新登录");
   }
-
   if (!res.ok) {
-    throw new Error(`请求失败 (${res.status})：${cleanText.slice(0, 300)}`);
+    throw new Error(`请求失败 (${res.status})：${text.slice(0, 300)}`);
+  }
+  const denied = text.match(/user-deny-[a-z-]+/i);
+  if (denied) {
+    throw new Error(`禅道拒绝了该操作（${denied[0]}）：当前账号没有对应权限`);
+  }
+  return text;
+}
+
+export type WebFormOutcome = {
+  ok: boolean;
+  /** 服务端给出的提示文案（成功或失败） */
+  message: string;
+  /** 原始响应体，便于上层做进一步解析 */
+  body: string;
+};
+
+function decodeAlert(text: string): string {
+  return text
+    .replace(/\\n/g, "\n")
+    .replace(/\\r/g, "")
+    .replace(/\\'/g, "'")
+    .replace(/\\"/g, '"')
+    .replace(/\\t/g, " ")
+    .trim();
+}
+
+/**
+ * 提交禅道 iframe 表单，并判定到底有没有真的存下去。
+ *
+ * 关键点（踩过的坑）：
+ * 1. 必须带 Referer —— 禅道会把无 Referer 的 POST 当成普通页面渲染，
+ *    返回一份完整的表单 HTML（几十 KB），HTTP 200，看着像成功，实际一个字没写。
+ * 2. 成功时响应里一定有 `closeModal`（关闭 iframe 弹窗）；
+ *    失败时是 `alert('...')` 或把表单原样吐回来。
+ */
+export async function submitWebForm(
+  path: string,
+  formData: Record<string, unknown>
+): Promise<WebFormOutcome> {
+  return postWebBody(path, buildPhpFormData(formData).toString());
+}
+
+/**
+ * 提交已经拍平的 `[name, value]` 键值对。
+ *
+ * 用于「读取原表单 → 改几个字段 → 原样提交回去」的场景：
+ * 禅道表单里存在 `team[]`、`labels[]`、`files[]` 这类**名字本身带方括号**的字段，
+ * 走 `buildPhpFormData` 的数组展开会变成 `team[][]`，字段直接丢失。
+ */
+export async function submitWebFormPairs(
+  path: string,
+  pairs: Array<[string, string]>
+): Promise<WebFormOutcome> {
+  const body = new URLSearchParams(pairs).toString();
+  return postWebBody(path, body);
+}
+
+async function postWebBody(path: string, payload: string): Promise<WebFormOutcome> {
+  const { token, headers } = await webHeaders({
+    "Content-Type": "application/x-www-form-urlencoded",
+  });
+  const base = getBaseUrl();
+  const fullPath = toWebPath(path, base);
+  const sep = fullPath.includes("?") ? "&" : "?";
+  const url = `${base}${fullPath}${sep}zentaosid=${token}`;
+
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { ...headers, Referer: url },
+    body: payload,
+    signal: webSignal(),
+  });
+
+  const body = (await res.text()).replace(/^\uFEFF/, "").trim();
+
+  if (res.status === 401 || res.status === 403) {
+    clearSessionToken();
+    throw new Error("Token 无效或已过期，请检查 ZENTAO_ACCOUNT、ZENTAO_PASSWORD 或调用 login 重新登录");
+  }
+  if (!res.ok) {
+    return { ok: false, message: `请求失败 (${res.status})：${body.slice(0, 300)}`, body };
   }
 
-  // 检查服务端是否在 HTML 中返回 alert(...) 弹窗拒绝
-  const alertMatch = cleanText.match(/alert\s*\(\s*["']([^"']+)["']\s*\)/i);
-  if (alertMatch) {
-    throw new Error(`禅道表单提交被拒绝：${alertMatch[1]}`);
+  const denied = body.match(/user-deny-[a-z-]+/i);
+  if (denied) {
+    return { ok: false, message: `禅道拒绝了该操作（${denied[0]}）：当前账号没有对应权限`, body };
   }
 
-  // 表单接口成功时可能返回 JSON，也可能返回 HTML 完成页
-  try {
-    const parsed = JSON.parse(cleanText);
-    if (parsed && typeof parsed === "object") {
-      if (parsed.result === "fail" || parsed.status === "fail") {
-        let msg = parsed.message ?? parsed.error ?? cleanText;
-        if (typeof msg === "object" && msg !== null) {
-          msg = Object.entries(msg)
-            .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : v}`)
-            .join("; ");
-        }
-        throw new Error(`禅道表单提交被拒绝：${msg}`);
+  // JSON 只看 result/status。正文里的 alert、<form、error:null 都不再参与判定，
+  // 否则成功响应会被误判成失败，登录页 HTML 又会因为 HTTP 200 被当成成功。
+  if (body.startsWith("{") || body.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(body) as unknown;
+      if (Array.isArray(parsed)) {
+        return { ok: true, message: "提交成功", body };
       }
+      if (parsed && typeof parsed === "object") {
+        const record = parsed as Record<string, unknown>;
+        const failed = record.result === "fail" || record.status === "fail";
+        if (failed) {
+          let msg = record.message ?? record.error ?? body;
+          if (typeof msg === "object" && msg !== null) {
+            msg = Object.entries(msg as Record<string, unknown>)
+              .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : v}`)
+              .join("; ");
+          }
+          return { ok: false, message: `禅道拒绝保存：${msg}`, body };
+        }
+        return { ok: true, message: "提交成功", body };
+      }
+    } catch {
+      /* 非 JSON，继续按 HTML 判定 */
     }
-    return parsed as T;
-  } catch (err) {
-    if (err instanceof Error && err.message.startsWith("禅道表单提交被拒绝")) {
-      throw err;
-    }
-    return cleanText as unknown as T;
+  }
+
+  const closed =
+    /closeModal|window\.close\s*\(/i.test(body);
+  if (/user-login/i.test(body) && !closed) {
+    return { ok: false, message: "会话已失效，禅道跳转到登录页，提交未生效", body };
+  }
+
+  // 成功标记只有这几类：关弹窗、关窗口、跳回业务页。
+  // parent.location 到 user-login 上面已经排除。图片粘贴接口则整段返回一个 img。
+  const parentLoc = body.match(/parent\.location\s*=\s*['"]([^'"]+)['"]/i);
+  if (closed || (parentLoc && !/user-login/i.test(parentLoc[1]))) {
+    return { ok: true, message: "提交成功", body };
+  }
+
+  const alertMatch = body.match(/alert\s*\(\s*(['"])([\s\S]*?)\1\s*\)/i);
+  if (alertMatch) {
+    return { ok: false, message: `禅道拒绝保存：${decodeAlert(alertMatch[2])}`, body };
+  }
+
+  if (/<form/i.test(body)) {
+    return {
+      ok: false,
+      message: "禅道返回了表单页而非成功标记，提交未生效（通常是字段校验未通过）",
+      body,
+    };
+  }
+
+  const compact = body.replace(/\s+/g, " ").trim();
+  if (/^<img\b[^>]*\bsrc\s*=\s*['"][^'"]+['"][^>]*>$/i.test(compact)) {
+    return { ok: true, message: "提交成功", body };
+  }
+
+  return { ok: false, message: "禅道响应中没有成功标记，提交未生效", body };
+}
+
+export async function postZentaoForm<T = unknown>(
+  path: string,
+  formData: Record<string, unknown>
+): Promise<T> {
+  const outcome = await submitWebForm(path, formData);
+  if (!outcome.ok) {
+    throw new Error(outcome.message);
+  }
+  try {
+    return JSON.parse(outcome.body) as T;
+  } catch {
+    return outcome.body as unknown as T;
   }
 }
 

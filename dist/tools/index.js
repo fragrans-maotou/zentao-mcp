@@ -6,7 +6,8 @@ import { registerExecutionTools } from "./execution.js";
 import { registerStoryTools } from "./story.js";
 import { registerTaskTools } from "./task.js";
 import { registerFileTools } from "./file.js";
-import { registerSafetyDefensiveTools } from "./safety.js";
+import { registerReviewReportTools } from "./reviewreport.js";
+import { registerDestructiveTools } from "./destructive.js";
 export function registerTools(server) {
     registerAuthTools(server);
     registerProductTools(server);
@@ -16,5 +17,6 @@ export function registerTools(server) {
     registerStoryTools(server);
     registerTaskTools(server);
     registerFileTools(server);
-    registerSafetyDefensiveTools(server);
+    registerReviewReportTools(server);
+    registerDestructiveTools(server);
 }
