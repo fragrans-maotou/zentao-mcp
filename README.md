@@ -1,42 +1,179 @@
 # 禅道（ZenTao）MCP Server
 
-基于 Model Context Protocol (MCP) 构建的禅道项目管理工具集服务，采用按领域分层的模块化架构，支持 AI 助手（如 Antigravity、Claude 等）直接通过标准协议调用禅道 API。
+基于 Model Context Protocol (MCP) 构建的禅道项目管理工具集服务，采用按领域分层的模块化架构，支持 AI 助手（如 Antigravity、Claude、Cursor 等）直接通过标准协议操作禅道需求、任务、计划、执行、图片附件与评审报告。
+
+支持**两种运行模式**：
+
+| 模式 | 适用场景 | 客户端要求 | 多人隔离 |
+| :--- | :--- | :--- | :--- |
+| **中心服务器模式（HTTP / SSE + Docker）** | **团队共享推荐**：部署在一台内网/云服务器上，全员直连线上地址 | **免装 Node.js / Git**，直接填 URL 与自己的禅道账号密码 | ✅ 会话级隔离，各用各的账号，绝不串号 |
+| **本地进程模式（Stdio / `npx`）** | 个人本机使用，由 MCP 客户端拉起本地子进程 | 需本机安装 Node.js（≥ 18）和 Git | 单机独享 |
 
 ---
 
-## 快速上手
+## 方式一：中心服务器远程部署（Docker + HTTP / SSE，团队推荐）
 
-本服务用 `npx` 从 GitHub 拉取并启动，使用前需要本机已安装 **Node.js（≥ 18）** 和 **Git**。安装这两个软件、以及拉取本公开仓库，**都不需要 GitHub 账号，也不用登录**。
+本服务原生支持 **Streamable HTTP（`/mcp`）** 与 **传统 SSE（`/sse` + `/messages`）** 双协议，并内置**会话过期自动重登重试**、**东八区时区固定**、**接口超时保护**与**多用户 Token 隔离**。
 
-### 1. 安装 Node.js
+### 1. 服务端部署（管理员操作一次，不写死任何个人账号）
 
-1. 打开 [https://nodejs.org/](https://nodejs.org/)，下载 LTS 安装包（Windows 选 `.msi`）。
-2. 一路下一步安装，保持勾选 **Add to PATH**。
-3. 安装完成后**重新打开**终端或 MCP 客户端，执行：
+#### 方法 A：克隆仓库后 Docker Compose 一键启动（推荐）
 
 ```bash
-node -v
-npx -v
+git clone https://github.com/fragrans-maotou/zentao-mcp.git
+cd zentao-mcp
+
+# 仅需指定公司禅道地址即可启动（不配置个人账号密码）
+ZENTAO_BASE="http://192.168.1.150:88/zentao" docker compose up -d --build
 ```
 
-能看到版本号即可（Node 需 ≥ 18）。
+#### 方法 B：免 `git clone`，单文件 `docker-compose.yml` 直接从 GitHub 拉取构建
 
-### 2. 安装 Git
+如果不想在服务器上手动克隆代码目录，可在任意目录新建 `docker-compose.yml`：
 
-1. 打开 [https://git-scm.com/download/win](https://git-scm.com/download/win)，下载并安装 Git for Windows。
-2. 安装选项保持默认即可（会自动加入 PATH）。
-3. **不需要**注册或登录 GitHub。本仓库是公开的，`npx git+https://...` 只是匿名拉取，不会要账号密码。若安装后弹出 GitHub 登录窗口，关掉即可。
-4. 重新打开终端后执行：
+```yaml
+services:
+  zentao-mcp:
+    build: https://github.com/fragrans-maotou/zentao-mcp.git#main
+    container_name: zentao-mcp
+    restart: unless-stopped
+    ports:
+      - "${MCP_HTTP_PORT:-3000}:3000"
+    environment:
+      TZ: Asia/Shanghai
+      ZENTAO_TIMEZONE: Asia/Shanghai
+      MCP_TRANSPORT: http
+      MCP_HTTP_HOST: 0.0.0.0
+      MCP_HTTP_PORT: 3000
+      ZENTAO_BASE: ${ZENTAO_BASE:-http://192.168.1.150:88/zentao}
+      ZENTAO_DISABLE_LOCAL_FILE: "true"
+```
+
+然后直接执行：
 
 ```bash
-git --version
+ZENTAO_BASE="http://192.168.1.150:88/zentao" docker compose up -d --build
 ```
 
-能看到版本号即可。
+#### 方法 C：不用 Docker，直接用 Node.js 启动
 
-### 3. 配置 MCP 客户端
+```bash
+git clone https://github.com/fragrans-maotou/zentao-mcp.git
+cd zentao-mcp
+npm install
+npm run build
+MCP_HTTP_PORT=3000 ZENTAO_BASE="http://192.168.1.150:88/zentao" npm run start:http
+```
 
-把下面这段复制到 MCP 客户端配置里，只改三处环境变量。无需手动克隆或编译。
+#### 验证部署与常用运维命令
+
+```bash
+# 1. 健康检查（返回 {"status":"ok", ...} 即表示服务正常）
+curl http://你的服务器IP:3000/health
+
+# 2. 查看实时日志
+docker compose logs -f
+
+# 3. 拉取最新代码并重建更新容器
+git pull && ZENTAO_BASE="http://192.168.1.150:88/zentao" docker compose up -d --build
+
+# 4. 停止并移除容器
+docker compose down
+```
+
+启动后线上提供以下端点：
+- **Streamable HTTP（MCP 新标准）**：`http://<server-ip>:3000/mcp`
+- **SSE（兼容传统 SSE 客户端）**：`http://<server-ip>:3000/sse`（消息投递：`POST /messages`）
+- **健康检查**：`http://<server-ip>:3000/health`
+
+---
+
+### 2. 团队成员接入指南（每个人填自己的禅道账号密码）
+
+团队成员**无需安装 Node.js 或 Git**，在自己的 MCP 客户端里直接配置线上地址，并带上**自己的禅道账号密码**即可（支持以下 3 种传参方式，服务端内存中按会话完全隔离，绝不串号）：
+
+#### 接入方式 1：通过 `headers` 传入个人账号密码（推荐）
+
+```json
+{
+  "mcpServers": {
+    "zentao": {
+      "type": "streamable-http",
+      "url": "http://你的MCP服务器IP:3000/mcp",
+      "headers": {
+        "X-Zentao-Account": "你自己的禅道账号",
+        "X-Zentao-Password": "你自己的禅道密码"
+      }
+    }
+  }
+}
+```
+
+> 若服务端启用了 `MCP_AUTH_TOKEN`，在 `headers` 中额外增加 `"Authorization": "Bearer 你的服务端密钥"` 即可；也支持标准 HTTP Basic Auth（`Authorization: Basic <base64(账号:密码)>`）。
+
+#### 接入方式 2：在 URL 参数中带个人账号密码（适合只支持填一个 URL 的客户端或 SSE 客户端）
+
+- **Streamable HTTP**：
+  ```json
+  {
+    "mcpServers": {
+      "zentao": {
+        "type": "streamable-http",
+        "url": "http://你的MCP服务器IP:3000/mcp?account=你自己的禅道账号&password=你自己的禅道密码"
+      }
+    }
+  }
+  ```
+- **SSE**：
+  ```json
+  {
+    "mcpServers": {
+      "zentao": {
+        "type": "sse",
+        "url": "http://你的MCP服务器IP:3000/sse?account=你自己的禅道账号&password=你自己的禅道密码"
+      }
+    }
+  }
+  ```
+
+#### 接入方式 3：只配纯 URL，在对话中用 `login` 工具登录
+
+客户端只填 `http://你的MCP服务器IP:3000/mcp`（或 `/sse`），连接后在对话中直接让 AI 调用 `login` 传入你的禅道账号和密码，登录态仅绑定在当前会话内。
+
+> [!WARNING]
+> **线上安全提示**：
+> 1. 仅限公司内网使用时可直接用 `http://`；若需公网访问，请在前方加一层 **HTTPS 反向代理**（如 Nginx / Caddy）。
+> 2. 推荐优先使用 **方式 1（Headers）** 或 **方式 3（`login`）**，避免 URL 参数中的密码落入反向代理访问日志。
+
+---
+
+### 3. 服务端环境变量一览
+
+| 环境变量 | 必填 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `ZENTAO_BASE` | 是 | - | 公司禅道地址，如 `http://192.168.1.150:88/zentao`（客户端也可通过 `X-Zentao-Base` 或 `?base=` 覆盖） |
+| `MCP_TRANSPORT` | 否 | `stdio` | 设为 `http`（或传入 `--http` 参数）时启动远程 HTTP/SSE 中心服务 |
+| `MCP_HTTP_PORT` | 否 | `3000` | HTTP/SSE 监听端口 |
+| `MCP_HTTP_HOST` | 否 | `0.0.0.0` | HTTP/SSE 监听地址 |
+| `MCP_AUTH_TOKEN` | 否 | 空（不鉴权） | 可选网关访问密钥；设置后客户端需携带 `Authorization: Bearer <token>` 或 `X-MCP-Token` |
+| `MCP_SESSION_TTL_MS` | 否 | `7200000` (2h) | 远程闲置会话自动回收超时时间（毫秒） |
+| `ZENTAO_TIMEZONE` | 否 | `Asia/Shanghai` | 防并发时间戳格式化时区，避免 UTC 容器时区偏差 |
+| `ZENTAO_WEB_TIMEOUT_MS` | 否 | `60000` | 请求禅道 REST / Web 接口超时毫秒数 |
+| `ZENTAO_MAX_IMAGE_MB` | 否 | `10` | `upload_image` 单张图片最大体积（MB） |
+| `ZENTAO_DISABLE_LOCAL_FILE` | 否 | Docker 下默认 `true` | 远程模式下禁止通过 `image_path` 读取服务器本地文件，仅允许 `image_base64` |
+
+---
+
+## 方式二：本地进程模式（Stdio / `npx`，个人本机使用）
+
+如果你希望由 MCP 客户端在本机直接拉起子进程，本机需先安装 **Node.js（≥ 18）** 和 **Git**（拉取公开仓库**不需要 GitHub 账号或登录**）。
+
+### 1. 安装 Node.js 与 Git
+
+- **Node.js**：访问 [https://nodejs.org/](https://nodejs.org/) 下载 LTS 安装包（Windows 选 `.msi`），勾选 **Add to PATH**；终端验证 `node -v` 和 `npx -v`。
+- **Git**：访问 [https://git-scm.com/download/win](https://git-scm.com/download/win) 安装，选项默认；终端验证 `git --version`。
+
+### 2. 配置 MCP 客户端
 
 ```json
 {
@@ -54,18 +191,9 @@ git --version
 }
 ```
 
-环境变量说明：
-- `ZENTAO_BASE`: 禅道访问根地址，例如 `http://your-zentao-host/zentao`（必填）
-- `ZENTAO_ACCOUNT`: 禅道登录账号（配置后，所有工具均支持自动静默登录）
-- `ZENTAO_PASSWORD`: 禅道登录密码
+保存后重启 MCP 客户端即可。首次启动时 `npx` 会从 GitHub 拉取并缓存，之后秒开。
 
-### 4. 重启客户端
-
-保存配置后重启 MCP 客户端。首次启动时 `npx` 会从 GitHub 拉取仓库并安装依赖，之后走本地缓存。
-
-当前未发布到 npm，所以仓库里会带上编译后的 `dist/`；改完源码后请先 `npm run build`，再把生成的 JS 一起提交。仓库更新后，使用方需重启 MCP，或清一次 npx 缓存后再启动。
-
-### 本地开发与测试
+### 3. 本地开发与测试
 
 ```bash
 # 安装依赖
@@ -83,94 +211,6 @@ npm run test:unit
 # 仅运行集成测试 (依赖外部真实服务)
 npm run test:integration
 ```
-
----
-
-## 中心服务器远程部署（HTTP / SSE + Docker）
-
-除本地 `stdio` 进程模式外，本服务原生支持作为**中心服务器（Streamable HTTP + SSE 双协议兼容）**部署在 Linux / Docker 服务器上，供团队所有人直接连线上服务使用。
-
-### 1. 服务端部署（只配禅道地址，不写死任何个人账号！）
-
-管理员在服务器上只需配置公司统一的 `ZENTAO_BASE` 即可启动容器，**不需要也不应该在服务端写死任何人的禅道账号密码**：
-
-```bash
-# 仅需指定公司禅道地址即可一键启动
-ZENTAO_BASE="http://192.168.1.150:88/zentao" docker compose up -d --build
-```
-
-或者直接用 Node 启动远程 HTTP 服务：
-
-```bash
-npm run build
-MCP_HTTP_PORT=3000 ZENTAO_BASE="http://192.168.1.150:88/zentao" npm run start:http
-```
-
-启动后线上提供以下端点：
-- **Streamable HTTP 端点（MCP 新标准）**：`http://<server-ip>:3000/mcp`
-- **SSE 端点（兼容传统 SSE 客户端）**：`http://<server-ip>:3000/sse`（消息投递：`POST /messages`）
-- **健康检查端点**：`http://<server-ip>:3000/health`
-
-### 2. 用户端接入（每个人填自己的禅道账号密码，连线上即可用）
-
-中心服务器内置基于 `AsyncLocalStorage` 的会话级隔离池。每个团队成员无需在本地装 Node/Git，直接在自己的 MCP 客户端连接线上地址，并带上**自己的禅道账号密码**即可（支持以下 3 种方式，各用户的 Token 在内存中完全隔离，绝不串号）：
-
-#### 方式 A：通过 `headers` 传入个人账号密码（推荐，适合支持 headers 的客户端）
-```json
-{
-  "mcpServers": {
-    "zentao": {
-      "type": "streamable-http",
-      "url": "http://your-mcp-server:3000/mcp",
-      "headers": {
-        "X-Zentao-Account": "你自己的禅道账号",
-        "X-Zentao-Password": "你自己的禅道密码"
-      }
-    }
-  }
-}
-```
-
-#### 方式 B：直接在 URL 参数中带上个人账号密码（适合只支持填一个 URL 的 HTTP / SSE 客户端）
-- **Streamable HTTP URL**：
-  ```json
-  {
-    "mcpServers": {
-      "zentao": {
-        "type": "streamable-http",
-        "url": "http://your-mcp-server:3000/mcp?account=你自己的禅道账号&password=你自己的禅道密码"
-      }
-    }
-  }
-  ```
-- **SSE URL**：
-  ```json
-  {
-    "mcpServers": {
-      "zentao": {
-        "type": "sse",
-        "url": "http://your-mcp-server:3000/sse?account=你自己的禅道账号&password=你自己的禅道密码"
-      }
-    }
-  }
-  ```
-
-#### 方式 C：裸连 URL + 在对话中调用 `login` 工具登录
-如果客户端只配置了纯 URL `http://your-mcp-server:3000/mcp`（或 `/sse`），用户也可以直接在 AI 对话中说：“用账号 xxx 密码 yyy 登录禅道”，服务端会将登录状态绑定在该用户的当前连接会话中。
-
-### 3. 服务端环境变量一览
-
-| 环境变量 | 必填 | 默认值 | 说明 |
-| :--- | :--- | :--- | :--- |
-| `ZENTAO_BASE` | 是 | - | 公司禅道地址，如 `http://192.168.1.150:88/zentao`（客户端也可通过 `X-Zentao-Base` 或 `?base=` 覆盖） |
-| `MCP_TRANSPORT` | 否 | `stdio` | 设为 `http`（或传入 `--http` 参数）时启动远程 HTTP/SSE 中心服务 |
-| `MCP_HTTP_PORT` | 否 | `3000` | HTTP/SSE 监听端口 |
-| `MCP_HTTP_HOST` | 否 | `0.0.0.0` | HTTP/SSE 监听地址 |
-| `MCP_AUTH_TOKEN` | 否 | 空（不鉴权） | 可选网关访问密钥；设置后客户端需携带 `Authorization: Bearer <token>` 或 `X-MCP-Token` |
-| `ZENTAO_TIMEZONE` | 否 | `Asia/Shanghai` | 防并发时间戳格式化时区，避免 UTC 容器时区偏差 |
-| `ZENTAO_WEB_TIMEOUT_MS` | 否 | `60000` | 请求禅道 REST / Web 接口超时毫秒数 |
-| `ZENTAO_MAX_IMAGE_MB` | 否 | `10` | `upload_image` 单张图片最大体积（MB） |
-| `ZENTAO_DISABLE_LOCAL_FILE` | 否 | Docker 下默认 `true` | 远程模式下禁止通过 `image_path` 读取服务器本地文件，仅允许 `image_base64` |
 
 ---
 
@@ -485,7 +525,7 @@ MCP_HTTP_PORT=3000 ZENTAO_BASE="http://192.168.1.150:88/zentao" npm run start:ht
 
 #### `upload_image` (上传富文本图片)
 - **说明**：上传本地图片文件或 Base64 编码数据到禅道富文本图片服务（对应 Web 端的 `file-ajaxPasteImg` 接口）。上传成功后返回已持久化的 `<img>` 标签、图片访问 URL 与文件 ID，**可直接嵌入需求描述 (`spec`)、验收标准 (`verify`) 等富文本字段中**。
-- **限制说明**：仅支持图片格式（`png, jpg, jpeg, gif, webp, svg, bmp`），严格防御并拒绝非图片类型附件（如 zip 压缩包、文档等）。
+- **限制说明**：仅支持图片格式（`png, jpg, jpeg, gif, webp, svg, bmp`），单张上限默认 10MB（可通过 `ZENTAO_MAX_IMAGE_MB` 调整），严格拒绝非图片类型附件（如 zip 压缩包、文档等）。Docker 远程模式下默认禁用 `image_path`，请使用 `image_base64`。
 - **参数**：
   - `image_path` (string, 可选)：本地图片完整路径（如 `C:/images/demo.png`）
   - `image_base64` (string, 可选)：图片的 Base64 字符串或 Data URL（如 `data:image/png;base64,...`）
@@ -655,14 +695,18 @@ MCP_HTTP_PORT=3000 ZENTAO_BASE="http://192.168.1.150:88/zentao" npm run start:ht
 
 ```
 zentao/
-├── config.example.json  # MCP 客户端服务配置示例
+├── Dockerfile           # 多阶段生产容器镜像构建配置（东八区 + /health 探活）
+├── docker-compose.yml   # Docker Compose 一键部署配置
+├── .dockerignore        # Docker 构建忽略清单
+├── config.example.json  # MCP 客户端服务配置示例（Streamable HTTP）
 ├── package.json         # 项目依赖与测试脚本
 ├── tsconfig.json        # TypeScript 编译配置
 ├── README.md            # 项目说明文档
 ├── src/
-│   ├── index.ts         # MCP 服务注册与 stdio 启动
-│   ├── client.ts        # 底层 HTTP 封装：REST Token 拦截、BOM 清洗、Web 表单提交与成败判定
-│   ├── storyPreserve.ts # 需求属性保护、时区转换与草稿表单构造
+│   ├── index.ts         # 入口：支持默认 stdio 模式与 --http / MCP_TRANSPORT=http 远程模式
+│   ├── httpServer.ts    # 远程中心服务：Streamable HTTP (/mcp)、SSE (/sse + /messages)、/health、多用户鉴权隔离
+│   ├── client.ts        # 底层 HTTP 封装：AsyncLocalStorage 会话隔离、过期自动重登重试、超时控制、Web 表单判定
+│   ├── storyPreserve.ts # 需求属性保护、东八区时区转换与草稿表单构造
 │   ├── types.ts         # 禅道相关的核心接口类型定义
 │   └── tools/           # 按业务领域拆分的工具目录
 │       ├── auth.ts      # 认证领域：login
@@ -672,7 +716,7 @@ zentao/
 │       ├── plan.ts      # 计划领域：list_product_plans, get_plan, link_story_to_plan
 │       ├── story.ts     # 需求领域：create_story, get_story, list_stories, change_story, update_story, edit_draft_story
 │       ├── task.ts      # 任务领域：create_task, get_task, update_task, set_task_type
-│       ├── file.ts      # 文件图片：upload_image (富文本图片上传与引用生成)
+│       ├── file.ts      # 文件图片：upload_image (富文本图片上传、大小限制与远程路径保护)
 │       ├── reviewreport.ts # 评审报告：list_review_reports, list_reviewable_targets, get_review_context, add_reviews, edit_review, set_final_score, set_final_review
 │       ├── destructive.ts # 删除已禁用；关闭/解除关联需 confirm
 │       └── index.ts     # 统一汇聚注册导出
@@ -688,7 +732,8 @@ zentao/
     │   ├── task.test.js
     │   ├── file.test.js
     │   ├── reviewreport.test.js
-    │   └── destructive.test.js
+    │   ├── destructive.test.js
+    │   └── server_prod.test.js
     └── integration/     # 依赖外部环境的集成测试
         └── live.test.js
 ```
