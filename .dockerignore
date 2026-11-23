@@ -1,0 +1,11 @@
+node_modules
+.git
+.gitignore
+test
+docs
+*.log
+.env
+.env.*
+config.json
+.DS_Store
+Thumbs.db

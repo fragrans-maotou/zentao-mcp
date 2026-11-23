@@ -86,6 +86,94 @@ npm run test:integration
 
 ---
 
+## 中心服务器远程部署（HTTP / SSE + Docker）
+
+除本地 `stdio` 进程模式外，本服务原生支持作为**中心服务器（Streamable HTTP + SSE 双协议兼容）**部署在 Linux / Docker 服务器上，供团队所有人直接连线上服务使用。
+
+### 1. 服务端部署（只配禅道地址，不写死任何个人账号！）
+
+管理员在服务器上只需配置公司统一的 `ZENTAO_BASE` 即可启动容器，**不需要也不应该在服务端写死任何人的禅道账号密码**：
+
+```bash
+# 仅需指定公司禅道地址即可一键启动
+ZENTAO_BASE="http://192.168.1.150:88/zentao" docker compose up -d --build
+```
+
+或者直接用 Node 启动远程 HTTP 服务：
+
+```bash
+npm run build
+MCP_HTTP_PORT=3000 ZENTAO_BASE="http://192.168.1.150:88/zentao" npm run start:http
+```
+
+启动后线上提供以下端点：
+- **Streamable HTTP 端点（MCP 新标准）**：`http://<server-ip>:3000/mcp`
+- **SSE 端点（兼容传统 SSE 客户端）**：`http://<server-ip>:3000/sse`（消息投递：`POST /messages`）
+- **健康检查端点**：`http://<server-ip>:3000/health`
+
+### 2. 用户端接入（每个人填自己的禅道账号密码，连线上即可用）
+
+中心服务器内置基于 `AsyncLocalStorage` 的会话级隔离池。每个团队成员无需在本地装 Node/Git，直接在自己的 MCP 客户端连接线上地址，并带上**自己的禅道账号密码**即可（支持以下 3 种方式，各用户的 Token 在内存中完全隔离，绝不串号）：
+
+#### 方式 A：通过 `headers` 传入个人账号密码（推荐，适合支持 headers 的客户端）
+```json
+{
+  "mcpServers": {
+    "zentao": {
+      "type": "streamable-http",
+      "url": "http://your-mcp-server:3000/mcp",
+      "headers": {
+        "X-Zentao-Account": "你自己的禅道账号",
+        "X-Zentao-Password": "你自己的禅道密码"
+      }
+    }
+  }
+}
+```
+
+#### 方式 B：直接在 URL 参数中带上个人账号密码（适合只支持填一个 URL 的 HTTP / SSE 客户端）
+- **Streamable HTTP URL**：
+  ```json
+  {
+    "mcpServers": {
+      "zentao": {
+        "type": "streamable-http",
+        "url": "http://your-mcp-server:3000/mcp?account=你自己的禅道账号&password=你自己的禅道密码"
+      }
+    }
+  }
+  ```
+- **SSE URL**：
+  ```json
+  {
+    "mcpServers": {
+      "zentao": {
+        "type": "sse",
+        "url": "http://your-mcp-server:3000/sse?account=你自己的禅道账号&password=你自己的禅道密码"
+      }
+    }
+  }
+  ```
+
+#### 方式 C：裸连 URL + 在对话中调用 `login` 工具登录
+如果客户端只配置了纯 URL `http://your-mcp-server:3000/mcp`（或 `/sse`），用户也可以直接在 AI 对话中说：“用账号 xxx 密码 yyy 登录禅道”，服务端会将登录状态绑定在该用户的当前连接会话中。
+
+### 3. 服务端环境变量一览
+
+| 环境变量 | 必填 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `ZENTAO_BASE` | 是 | - | 公司禅道地址，如 `http://192.168.1.150:88/zentao`（客户端也可通过 `X-Zentao-Base` 或 `?base=` 覆盖） |
+| `MCP_TRANSPORT` | 否 | `stdio` | 设为 `http`（或传入 `--http` 参数）时启动远程 HTTP/SSE 中心服务 |
+| `MCP_HTTP_PORT` | 否 | `3000` | HTTP/SSE 监听端口 |
+| `MCP_HTTP_HOST` | 否 | `0.0.0.0` | HTTP/SSE 监听地址 |
+| `MCP_AUTH_TOKEN` | 否 | 空（不鉴权） | 可选网关访问密钥；设置后客户端需携带 `Authorization: Bearer <token>` 或 `X-MCP-Token` |
+| `ZENTAO_TIMEZONE` | 否 | `Asia/Shanghai` | 防并发时间戳格式化时区，避免 UTC 容器时区偏差 |
+| `ZENTAO_WEB_TIMEOUT_MS` | 否 | `60000` | 请求禅道 REST / Web 接口超时毫秒数 |
+| `ZENTAO_MAX_IMAGE_MB` | 否 | `10` | `upload_image` 单张图片最大体积（MB） |
+| `ZENTAO_DISABLE_LOCAL_FILE` | 否 | Docker 下默认 `true` | 远程模式下禁止通过 `image_path` 读取服务器本地文件，仅允许 `image_base64` |
+
+---
+
 ## 模块化工具清单
 
 ### 1. 认证领域 (`src/tools/auth.ts`)

@@ -35,8 +35,22 @@ function extractPersistedImageSrc(resText: string): string {
   return persisted;
 }
 
+const DEFAULT_MAX_IMAGE_MB = 10;
+
+function maxImageBytes(): number {
+  const mb = Number(process.env.ZENTAO_MAX_IMAGE_MB ?? DEFAULT_MAX_IMAGE_MB);
+  return (Number.isFinite(mb) && mb > 0 ? mb : DEFAULT_MAX_IMAGE_MB) * 1024 * 1024;
+}
+
 export function getImageDataUrl(imagePath?: string, imageBase64?: string): string {
+  const limitBytes = maxImageBytes();
+
   if (imagePath) {
+    if (process.env.ZENTAO_DISABLE_LOCAL_FILE === "true") {
+      throw new Error(
+        "当前运行在远程中心服务器安全模式下，已禁用读取服务器本地文件路径 (image_path)，请改用 image_base64 传入图片数据"
+      );
+    }
     const ext = path.extname(imagePath).toLowerCase();
     const mime = SUPPORTED_EXT_MIME[ext];
     if (!mime) {
@@ -47,12 +61,24 @@ export function getImageDataUrl(imagePath?: string, imageBase64?: string): strin
     if (!fs.existsSync(imagePath)) {
       throw new Error(`找不到指定的图片文件：${imagePath}`);
     }
+    const stat = fs.statSync(imagePath);
+    if (stat.size > limitBytes) {
+      throw new Error(
+        `图片文件过大（${(stat.size / 1024 / 1024).toFixed(2)} MB），超过上限 ${(limitBytes / 1024 / 1024).toFixed(0)} MB`
+      );
+    }
     const buffer = fs.readFileSync(imagePath);
     return `data:${mime};base64,${buffer.toString("base64")}`;
   }
 
   if (imageBase64) {
     const trimmed = imageBase64.trim();
+    const approxBytes = Math.floor((trimmed.length * 3) / 4);
+    if (approxBytes > limitBytes) {
+      throw new Error(
+        `Base64 图片数据过大（约 ${(approxBytes / 1024 / 1024).toFixed(2)} MB），超过上限 ${(limitBytes / 1024 / 1024).toFixed(0)} MB`
+      );
+    }
     if (trimmed.startsWith("data:")) {
       if (!trimmed.startsWith("data:image/")) {
         throw new Error("当前仅支持上传图片附件，传入的 Base64 数据类型非 image/*");

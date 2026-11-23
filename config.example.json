@@ -1,12 +1,11 @@
 {
   "mcpServers": {
     "zentao": {
-      "command": "npx",
-      "args": ["-y", "git+https://github.com/fragrans-maotou/zentao-mcp.git"],
-      "env": {
-        "ZENTAO_BASE": "http://your-zentao-host/zentao",
-        "ZENTAO_ACCOUNT": "your_account",
-        "ZENTAO_PASSWORD": "your_password"
+      "type": "streamable-http",
+      "url": "http://your-mcp-server:3000/mcp",
+      "headers": {
+        "X-Zentao-Account": "your_own_zentao_account",
+        "X-Zentao-Password": "your_own_zentao_password"
       }
     }
   }

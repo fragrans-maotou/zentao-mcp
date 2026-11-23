@@ -12,6 +12,9 @@
   "type": "module",
   "scripts": {
     "build": "tsc",
+    "prepare": "npm run build",
+    "start": "node dist/index.js",
+    "start:http": "node dist/index.js --http",
     "test": "npm run build && node --test test/unit/*.test.js test/integration/*.test.js",
     "test:unit": "npm run build && node --test test/unit/*.test.js",
     "test:integration": "npm run build && node --test test/integration/*.test.js"

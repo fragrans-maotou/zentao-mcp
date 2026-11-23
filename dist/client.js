@@ -1,23 +1,37 @@
 import net from "node:net";
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import { AsyncLocalStorage } from "node:async_hooks";
 if (typeof net.setDefaultAutoSelectFamily === "function") {
     net.setDefaultAutoSelectFamily(false);
 }
-let sessionToken = "";
+const sessionStorage = new AsyncLocalStorage();
+/** 默认进程级上下文（供本地 stdio 模式在调用 login 切换账号时记住当前账号密码） */
+const defaultProcessContext = {};
+export function runWithSessionContext(ctx, fn) {
+    return sessionStorage.run(ctx, fn);
+}
+export function getSessionContext() {
+    return sessionStorage.getStore() ?? defaultProcessContext;
+}
 export function getEnvCredentials() {
+    const ctx = getSessionContext();
     return {
-        account: (process.env.ZENTAO_ACCOUNT ?? "").trim(),
-        password: (process.env.ZENTAO_PASSWORD ?? "").trim(),
+        account: (ctx.account ?? process.env.ZENTAO_ACCOUNT ?? "").trim(),
+        password: (ctx.password ?? process.env.ZENTAO_PASSWORD ?? "").trim(),
     };
 }
 export function getBaseUrl() {
-    const base = (process.env.ZENTAO_BASE ?? "").trim();
+    const ctx = getSessionContext();
+    const base = (ctx.base ?? process.env.ZENTAO_BASE ?? "").trim();
     if (!base) {
         throw new Error("缺少禅道地址，请设置环境变量 ZENTAO_BASE，例如 http://your-zentao-host/zentao");
     }
     return base.replace(/\/+$/, "");
 }
-function normalizePath(path) {
-    const p = path.startsWith("/") ? path : `/${path}`;
+function normalizePath(pInput) {
+    const p = pInput.startsWith("/") ? pInput : `/${pInput}`;
     if (p.startsWith("/api.php/v1/") || p === "/api.php/v1") {
         return p;
     }
@@ -34,18 +48,35 @@ function toQuery(query) {
         .map(([k, v]) => [k, String(v)]);
     return entries.length ? `?${new URLSearchParams(entries)}` : "";
 }
-import fs from "node:fs";
-import path from "node:path";
-import os from "node:os";
+/* ==========================================================================
+ * 按 (base + account / sessionId) 隔离的会话 Token 管理
+ * ========================================================================== */
 const TOKEN_FILE = path.join(os.homedir(), ".zentao_token");
+const tokenStore = new Map();
 const isTest = () => Boolean(process.env.NODE_TEST_CONTEXT || process.env.NODE_ENV === "test");
+const isRemoteMode = () => Boolean(getSessionContext().isRemote ||
+    process.env.MCP_TRANSPORT === "http" ||
+    process.env.ZENTAO_DISABLE_TOKEN_FILE === "true");
+function getTokenCacheKey() {
+    const ctx = getSessionContext();
+    const base = (ctx.base ?? process.env.ZENTAO_BASE ?? "default").trim().replace(/\/+$/, "");
+    const account = (ctx.account ?? process.env.ZENTAO_ACCOUNT ?? "").trim();
+    const sid = ctx.sessionId ?? "stdio";
+    return `${base}::${account || sid}`;
+}
 export function setSessionToken(token) {
-    const value = token.trim();
-    sessionToken = value.replace(/^(Token|Bearer)\s+/i, "");
-    if (!isTest()) {
+    const value = token.trim().replace(/^(Token|Bearer)\s+/i, "");
+    const key = getTokenCacheKey();
+    if (value) {
+        tokenStore.set(key, value);
+    }
+    else {
+        tokenStore.delete(key);
+    }
+    if (!isTest() && !isRemoteMode()) {
         try {
-            if (sessionToken) {
-                fs.writeFileSync(TOKEN_FILE, sessionToken, "utf-8");
+            if (value) {
+                fs.writeFileSync(TOKEN_FILE, JSON.stringify({ key, token: value }), "utf-8");
             }
             else if (fs.existsSync(TOKEN_FILE)) {
                 fs.unlinkSync(TOKEN_FILE);
@@ -55,8 +86,9 @@ export function setSessionToken(token) {
     }
 }
 export function clearSessionToken() {
-    sessionToken = "";
-    if (!isTest()) {
+    const key = getTokenCacheKey();
+    tokenStore.delete(key);
+    if (!isTest() && !isRemoteMode()) {
         try {
             if (fs.existsSync(TOKEN_FILE)) {
                 fs.unlinkSync(TOKEN_FILE);
@@ -66,23 +98,48 @@ export function clearSessionToken() {
     }
 }
 export function getSessionToken() {
-    if (!sessionToken && !isTest()) {
+    const key = getTokenCacheKey();
+    const memToken = tokenStore.get(key);
+    if (memToken)
+        return memToken;
+    if (!isTest() && !isRemoteMode()) {
         try {
             if (fs.existsSync(TOKEN_FILE)) {
-                sessionToken = fs.readFileSync(TOKEN_FILE, "utf-8").trim();
+                const raw = fs.readFileSync(TOKEN_FILE, "utf-8").trim();
+                if (raw.startsWith("{")) {
+                    const parsed = JSON.parse(raw);
+                    if (parsed.key === key && parsed.token) {
+                        tokenStore.set(key, parsed.token);
+                        return parsed.token;
+                    }
+                }
+                else if (raw) {
+                    // 兼容旧版纯文本格式
+                    tokenStore.set(key, raw);
+                    return raw;
+                }
             }
         }
         catch { }
     }
-    return sessionToken;
+    return "";
 }
 export async function loginWithCredentials(accountInput, passwordInput) {
+    const ctx = getSessionContext();
     const envCreds = getEnvCredentials();
     const account = accountInput?.trim() || envCreds.account;
     const password = passwordInput?.trim() || envCreds.password;
     if (!account || !password) {
+        if (isRemoteMode()) {
+            throw new Error("缺少您的个人禅道账号或密码：请在客户端 MCP 配置中传入您自己的账号密码（Headers: X-Zentao-Account / X-Zentao-Password，或 URL 参数 ?account=账号&password=密码），或在对话中调用 login 工具登录");
+        }
         throw new Error("缺少登录账号或密码，请在配置中设置 ZENTAO_ACCOUNT 和 ZENTAO_PASSWORD 环境变量，或在 login 工具中传入账号密码");
     }
+    // 若显式传入了新账号密码，记录到当前会话上下文中，确保该会话后续重登与缓存键一致
+    if (accountInput?.trim())
+        ctx.account = accountInput.trim();
+    if (passwordInput?.trim())
+        ctx.password = passwordInput.trim();
     const res = await zentaoApi("/tokens", {
         method: "POST",
         body: { account, password },
@@ -103,20 +160,58 @@ export async function ensureSessionToken() {
     if (envCreds.account && envCreds.password) {
         return await loginWithCredentials(envCreds.account, envCreds.password);
     }
+    if (isRemoteMode()) {
+        throw new Error("未登录或缺少您的个人禅道凭证：请在客户端 MCP 配置中传入您自己的禅道账号密码（Headers: X-Zentao-Account / X-Zentao-Password，或 URL 参数 ?account=账号&password=密码），或先调用 login 工具登录");
+    }
     throw new Error("未登录或缺少 Token，请在配置中设置 ZENTAO_ACCOUNT 和 ZENTAO_PASSWORD 环境变量，或先调用 login 工具登录");
 }
-export async function zentaoApi(path, req = {}) {
-    const normalizedPath = normalizePath(path);
+/**
+ * 当 Token 失效时，清除旧 Token 并尝试用当前上下文凭证重新登录。
+ * 若成功拿到新 Token 且与刚失效的旧 Token 不同，返回新 Token 以供透明重试。
+ */
+async function tryRefreshSessionToken(expiredToken) {
+    clearSessionToken();
+    const creds = getEnvCredentials();
+    if (!creds.account || !creds.password) {
+        return null;
+    }
+    try {
+        const newToken = await loginWithCredentials(creds.account, creds.password);
+        return newToken && newToken !== expiredToken ? newToken : null;
+    }
+    catch {
+        return null;
+    }
+}
+/** 禅道偶发挂起（hldaddmuti 等批量页尤其明显），统一加超时避免整次调用被拖死 */
+const DEFAULT_WEB_TIMEOUT_MS = 60_000;
+function webTimeoutMs() {
+    const raw = Number(process.env.ZENTAO_WEB_TIMEOUT_MS ?? DEFAULT_WEB_TIMEOUT_MS);
+    return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_WEB_TIMEOUT_MS;
+}
+function webSignal() {
+    return typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(webTimeoutMs()) : undefined;
+}
+/** 判断禅道 Web 响应是否因会话过期被重定向到了登录页 */
+export function isLoginRedirectHtml(body) {
+    const closed = /closeModal|window\.close\s*\(/i.test(body);
+    if (closed)
+        return false;
+    return /user-login/i.test(body);
+}
+export async function zentaoApi(reqPath, req = {}, _retried = false) {
+    const normalizedPath = normalizePath(reqPath);
     const method = (req.method ?? (req.body !== undefined ? "POST" : "GET")).toUpperCase();
     const headers = { ...req.headers };
     const skipAuth = normalizedPath.endsWith("/tokens");
+    let usedToken = "";
     if (!skipAuth) {
-        const token = await ensureSessionToken();
-        if (token) {
-            headers["Token"] = token;
+        usedToken = await ensureSessionToken();
+        if (usedToken) {
+            headers["Token"] = usedToken;
         }
     }
-    const init = { method, headers };
+    const init = { method, headers, signal: webSignal() };
     if (req.body !== undefined) {
         if (!headers["Content-Type"]) {
             headers["Content-Type"] = "application/json";
@@ -126,8 +221,17 @@ export async function zentaoApi(path, req = {}) {
     const fullUrl = `${getBaseUrl()}${normalizedPath}${toQuery(req.query)}`;
     const res = await fetch(fullUrl, init);
     if (res.status === 401 || res.status === 403) {
-        if (!skipAuth)
-            clearSessionToken();
+        if (!skipAuth) {
+            if (!_retried) {
+                const refreshed = await tryRefreshSessionToken(usedToken);
+                if (refreshed) {
+                    return zentaoApi(reqPath, req, true);
+                }
+            }
+            else {
+                clearSessionToken();
+            }
+        }
         throw new Error("Token 无效或已过期，请检查 ZENTAO_ACCOUNT、ZENTAO_PASSWORD 或调用 login 重新登录");
     }
     const rawText = await res.text();
@@ -203,15 +307,6 @@ async function webHeaders(extra) {
         },
     };
 }
-/** 禅道偶发挂起（hldaddmuti 等批量页尤其明显），统一加超时避免整次调用被拖死 */
-const DEFAULT_WEB_TIMEOUT_MS = 60_000;
-function webTimeoutMs() {
-    const raw = Number(process.env.ZENTAO_WEB_TIMEOUT_MS ?? DEFAULT_WEB_TIMEOUT_MS);
-    return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_WEB_TIMEOUT_MS;
-}
-function webSignal() {
-    return typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(webTimeoutMs()) : undefined;
-}
 /**
  * 确认页给出的地址经常已经带安装前缀（`/zentao/story-delete-…`）。
  * `webGetHtml` 还会再拼一次 `ZENTAO_BASE`，不先剥掉前缀就会请求到 `/zentao/zentao/…`。
@@ -243,17 +338,25 @@ export function toWebPath(location, base = getBaseUrl()) {
     }
     return pathAndQuery || "/";
 }
-/** 以 Web 会话 GET 一个禅道页面，返回 HTML 原文 */
-export async function webGetHtml(path) {
+/** 以 Web 会话 GET 一个禅道页面，返回 HTML 原文（支持会话过期自动重登重试） */
+export async function webGetHtml(reqPath, _retried = false) {
     const { token, headers } = await webHeaders();
     const base = getBaseUrl();
-    const fullPath = toWebPath(path, base);
+    const fullPath = toWebPath(reqPath, base);
     const sep = fullPath.includes("?") ? "&" : "?";
     const url = `${base}${fullPath}${sep}zentaosid=${token}`;
     const res = await fetch(url, { headers, signal: webSignal() });
     const text = (await res.text()).replace(/^\uFEFF/, "");
-    if (res.status === 401 || res.status === 403) {
-        clearSessionToken();
+    if (res.status === 401 || res.status === 403 || isLoginRedirectHtml(text)) {
+        if (!_retried) {
+            const refreshed = await tryRefreshSessionToken(token);
+            if (refreshed) {
+                return webGetHtml(reqPath, true);
+            }
+        }
+        else {
+            clearSessionToken();
+        }
         throw new Error("Token 无效或已过期，请检查 ZENTAO_ACCOUNT、ZENTAO_PASSWORD 或调用 login 重新登录");
     }
     if (!res.ok) {
@@ -283,8 +386,8 @@ function decodeAlert(text) {
  * 2. 成功时响应里一定有 `closeModal`（关闭 iframe 弹窗）；
  *    失败时是 `alert('...')` 或把表单原样吐回来。
  */
-export async function submitWebForm(path, formData) {
-    return postWebBody(path, buildPhpFormData(formData).toString());
+export async function submitWebForm(reqPath, formData) {
+    return postWebBody(reqPath, buildPhpFormData(formData).toString());
 }
 /**
  * 提交已经拍平的 `[name, value]` 键值对。
@@ -293,16 +396,16 @@ export async function submitWebForm(path, formData) {
  * 禅道表单里存在 `team[]`、`labels[]`、`files[]` 这类**名字本身带方括号**的字段，
  * 走 `buildPhpFormData` 的数组展开会变成 `team[][]`，字段直接丢失。
  */
-export async function submitWebFormPairs(path, pairs) {
+export async function submitWebFormPairs(reqPath, pairs) {
     const body = new URLSearchParams(pairs).toString();
-    return postWebBody(path, body);
+    return postWebBody(reqPath, body);
 }
-async function postWebBody(path, payload) {
+async function postWebBody(reqPath, payload, _retried = false) {
     const { token, headers } = await webHeaders({
         "Content-Type": "application/x-www-form-urlencoded",
     });
     const base = getBaseUrl();
-    const fullPath = toWebPath(path, base);
+    const fullPath = toWebPath(reqPath, base);
     const sep = fullPath.includes("?") ? "&" : "?";
     const url = `${base}${fullPath}${sep}zentaosid=${token}`;
     const res = await fetch(url, {
@@ -313,7 +416,15 @@ async function postWebBody(path, payload) {
     });
     const body = (await res.text()).replace(/^\uFEFF/, "").trim();
     if (res.status === 401 || res.status === 403) {
-        clearSessionToken();
+        if (!_retried) {
+            const refreshed = await tryRefreshSessionToken(token);
+            if (refreshed) {
+                return postWebBody(reqPath, payload, true);
+            }
+        }
+        else {
+            clearSessionToken();
+        }
         throw new Error("Token 无效或已过期，请检查 ZENTAO_ACCOUNT、ZENTAO_PASSWORD 或调用 login 重新登录");
     }
     if (!res.ok) {
@@ -352,6 +463,16 @@ async function postWebBody(path, payload) {
     }
     const closed = /closeModal|window\.close\s*\(/i.test(body);
     if (/user-login/i.test(body) && !closed) {
+        // 关键修复：Web 表单因会话过期跳回登录页时，立即清除失效 Token 并尝试换取新 Token 重试
+        if (!_retried) {
+            const refreshed = await tryRefreshSessionToken(token);
+            if (refreshed) {
+                return postWebBody(reqPath, payload, true);
+            }
+        }
+        else {
+            clearSessionToken();
+        }
         return { ok: false, message: "会话已失效，禅道跳转到登录页，提交未生效", body };
     }
     // 成功标记只有这几类：关弹窗、关窗口、跳回业务页。
@@ -377,8 +498,8 @@ async function postWebBody(path, payload) {
     }
     return { ok: false, message: "禅道响应中没有成功标记，提交未生效", body };
 }
-export async function postZentaoForm(path, formData) {
-    const outcome = await submitWebForm(path, formData);
+export async function postZentaoForm(reqPath, formData) {
+    const outcome = await submitWebForm(reqPath, formData);
     if (!outcome.ok) {
         throw new Error(outcome.message);
     }

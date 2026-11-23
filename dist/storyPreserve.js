@@ -94,14 +94,27 @@ export function formatToZentaoDate(dateStr) {
     const d = new Date(dateStr);
     if (isNaN(d.getTime()))
         return dateStr;
-    const pad = (n) => String(n).padStart(2, "0");
-    const year = d.getFullYear();
-    const month = pad(d.getMonth() + 1);
-    const day = pad(d.getDate());
-    const hours = pad(d.getHours());
-    const minutes = pad(d.getMinutes());
-    const seconds = pad(d.getSeconds());
-    return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
+    const timeZone = (process.env.ZENTAO_TIMEZONE ?? "").trim() || "Asia/Shanghai";
+    try {
+        const formatter = new Intl.DateTimeFormat("en-CA", {
+            timeZone,
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit",
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+            hour12: false,
+        });
+        const parts = formatter.formatToParts(d);
+        const get = (type) => parts.find((p) => p.type === type)?.value ?? "00";
+        const hour = get("hour") === "24" ? "00" : get("hour");
+        return `${get("year")}-${get("month")}-${get("day")} ${hour}:${get("minute")}:${get("second")}`;
+    }
+    catch {
+        const pad = (n) => String(n).padStart(2, "0");
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    }
 }
 export function buildStoryEditForm(currentStory, updates) {
     const storyObj = currentStory;

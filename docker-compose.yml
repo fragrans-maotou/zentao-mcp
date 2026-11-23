@@ -1,0 +1,20 @@
+services:
+  zentao-mcp:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: zentao-mcp
+    restart: unless-stopped
+    ports:
+      - "${MCP_HTTP_PORT:-3000}:3000"
+    environment:
+      TZ: Asia/Shanghai
+      ZENTAO_TIMEZONE: Asia/Shanghai
+      MCP_TRANSPORT: http
+      MCP_HTTP_HOST: 0.0.0.0
+      MCP_HTTP_PORT: 3000
+      # 服务端只配置公司统一的禅道地址，不写死任何个人账号密码！
+      # 每个用户连接线上 MCP 服务时，在自己的客户端配置里填自己的禅道账号密码即可
+      ZENTAO_BASE: ${ZENTAO_BASE:-http://192.168.1.150:88/zentao}
+      # 远程模式下默认禁止读取服务器容器本地文件路径，仅允许 Base64 上传图片
+      ZENTAO_DISABLE_LOCAL_FILE: "true"
