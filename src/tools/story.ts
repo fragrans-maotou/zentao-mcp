@@ -360,7 +360,7 @@ async function submitStoryEditForm(
     );
     if (!hasStoryForm) continue;
 
-    const mergedPairs = applyStoryUpdatesToFormFields(baseFields, inputUpdates);
+    const mergedPairs = applyStoryUpdatesToFormFields(baseFields, inputUpdates, html);
     const outcome = await submitWebFormPairs(editPath, mergedPairs);
     if (!outcome.ok) {
       throw new Error(`无法通过 Web 编辑页保存需求 #${storyId}：${outcome.message}`);

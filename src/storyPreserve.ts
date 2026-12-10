@@ -141,9 +141,18 @@ export function formatToZentaoDate(dateStr?: string): string {
  */
 export function applyStoryUpdatesToFormFields(
   baseFields: Array<[string, string]>,
-  updates: Record<string, unknown>
+  updates: Record<string, unknown>,
+  formHtml?: string
 ): Array<[string, string]> {
   const hasKey = (key: string) => baseFields.some(([k]) => k === key);
+  const hasFieldInForm = (key: string) =>
+    hasKey(key) ||
+    Boolean(
+      formHtml &&
+        new RegExp(`name\\s*=\\s*['"]${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}['"]`, "i").test(
+          formHtml
+        )
+    );
   const firstVal = (key: string) => baseFields.find(([k]) => k === key)?.[1] ?? "";
   const overrides: Array<[string, string]> = [];
   const overriddenSet = new Set<string>();
@@ -205,23 +214,23 @@ export function applyStoryUpdatesToFormFields(
     setOverride(key, String(raw));
   }
 
-  // 补齐企业定制必填项默认值（仅当原表单值为空且用户未显式传入时）
-  if (!overriddenSet.has("ttnetsafe") && hasKey("ttnetsafe") && !firstVal("ttnetsafe").trim()) {
+  // 补齐企业定制必填项默认值（仅当原表单存在该字段、当前值为空且用户未显式传入时，兼容未勾选的 radio/select）
+  if (!overriddenSet.has("ttnetsafe") && hasFieldInForm("ttnetsafe") && !firstVal("ttnetsafe").trim()) {
     setOverride("ttnetsafe", "无");
   }
-  if (!overriddenSet.has("ttmedicalrisk") && hasKey("ttmedicalrisk") && !firstVal("ttmedicalrisk").trim()) {
+  if (!overriddenSet.has("ttmedicalrisk") && hasFieldInForm("ttmedicalrisk") && !firstVal("ttmedicalrisk").trim()) {
     setOverride("ttmedicalrisk", "无");
   }
-  if (!overriddenSet.has("ttplan") && hasKey("ttplan") && !firstVal("ttplan").trim()) {
+  if (!overriddenSet.has("ttplan") && hasFieldInForm("ttplan") && !firstVal("ttplan").trim()) {
     setOverride("ttplan", "inplan");
   }
-  if (!overriddenSet.has("ttisperformance") && hasKey("ttisperformance") && !firstVal("ttisperformance").trim()) {
+  if (!overriddenSet.has("ttisperformance") && hasFieldInForm("ttisperformance") && !firstVal("ttisperformance").trim()) {
     setOverride("ttisperformance", "1");
   }
-  if (!overriddenSet.has("ttisdatasafe") && hasKey("ttisdatasafe") && !firstVal("ttisdatasafe").trim()) {
+  if (!overriddenSet.has("ttisdatasafe") && hasFieldInForm("ttisdatasafe") && !firstVal("ttisdatasafe").trim()) {
     setOverride("ttisdatasafe", "1");
   }
-  if (!overriddenSet.has("ttisdesigncheck") && hasKey("ttisdesigncheck") && !firstVal("ttisdesigncheck").trim()) {
+  if (!overriddenSet.has("ttisdesigncheck") && hasFieldInForm("ttisdesigncheck") && !firstVal("ttisdesigncheck").trim()) {
     setOverride("ttisdesigncheck", "1");
   }
 

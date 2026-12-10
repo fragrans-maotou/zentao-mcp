@@ -133,8 +133,11 @@ export function formatToZentaoDate(dateStr) {
  * 2. 只覆盖用户显式传入的字段，未传入的原字段（包括 `plan[]` 和自定义字段）原封不动；
  * 3. 仅当企业定制必填项（医疗风险、计划性质、提测演示等）在原表单为空时补上安全默认值。
  */
-export function applyStoryUpdatesToFormFields(baseFields, updates) {
+export function applyStoryUpdatesToFormFields(baseFields, updates, formHtml) {
     const hasKey = (key) => baseFields.some(([k]) => k === key);
+    const hasFieldInForm = (key) => hasKey(key) ||
+        Boolean(formHtml &&
+            new RegExp(`name\\s*=\\s*['"]${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}['"]`, "i").test(formHtml));
     const firstVal = (key) => baseFields.find(([k]) => k === key)?.[1] ?? "";
     const overrides = [];
     const overriddenSet = new Set();
@@ -192,23 +195,23 @@ export function applyStoryUpdatesToFormFields(baseFields, updates) {
         }
         setOverride(key, String(raw));
     }
-    // 补齐企业定制必填项默认值（仅当原表单值为空且用户未显式传入时）
-    if (!overriddenSet.has("ttnetsafe") && hasKey("ttnetsafe") && !firstVal("ttnetsafe").trim()) {
+    // 补齐企业定制必填项默认值（仅当原表单存在该字段、当前值为空且用户未显式传入时，兼容未勾选的 radio/select）
+    if (!overriddenSet.has("ttnetsafe") && hasFieldInForm("ttnetsafe") && !firstVal("ttnetsafe").trim()) {
         setOverride("ttnetsafe", "无");
     }
-    if (!overriddenSet.has("ttmedicalrisk") && hasKey("ttmedicalrisk") && !firstVal("ttmedicalrisk").trim()) {
+    if (!overriddenSet.has("ttmedicalrisk") && hasFieldInForm("ttmedicalrisk") && !firstVal("ttmedicalrisk").trim()) {
         setOverride("ttmedicalrisk", "无");
     }
-    if (!overriddenSet.has("ttplan") && hasKey("ttplan") && !firstVal("ttplan").trim()) {
+    if (!overriddenSet.has("ttplan") && hasFieldInForm("ttplan") && !firstVal("ttplan").trim()) {
         setOverride("ttplan", "inplan");
     }
-    if (!overriddenSet.has("ttisperformance") && hasKey("ttisperformance") && !firstVal("ttisperformance").trim()) {
+    if (!overriddenSet.has("ttisperformance") && hasFieldInForm("ttisperformance") && !firstVal("ttisperformance").trim()) {
         setOverride("ttisperformance", "1");
     }
-    if (!overriddenSet.has("ttisdatasafe") && hasKey("ttisdatasafe") && !firstVal("ttisdatasafe").trim()) {
+    if (!overriddenSet.has("ttisdatasafe") && hasFieldInForm("ttisdatasafe") && !firstVal("ttisdatasafe").trim()) {
         setOverride("ttisdatasafe", "1");
     }
-    if (!overriddenSet.has("ttisdesigncheck") && hasKey("ttisdesigncheck") && !firstVal("ttisdesigncheck").trim()) {
+    if (!overriddenSet.has("ttisdesigncheck") && hasFieldInForm("ttisdesigncheck") && !firstVal("ttisdesigncheck").trim()) {
         setOverride("ttisdesigncheck", "1");
     }
     // 若用户未指定评审人，且表单本身未勾选任何评审人，则补上 needNotReview=1 防止被拦截
