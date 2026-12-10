@@ -1,13 +1,20 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { asError, submitWebFormPairs, webGetHtml, zentaoApi, zentaoOk } from "../client.js";
-import type { ZenTaoTask } from "../types.js";
+import type { ZenTaoPagination, ZenTaoStory, ZenTaoTask } from "../types.js";
+import { compactTask, extractAccount, mapWithConcurrency, matchesKeyword } from "../utils.js";
+import { parseFormFields, selectOptionValues } from "../webForm.js";
+import { linkStoriesToExecutionCore } from "./execution.js";
 
 export function registerTaskTools(server: McpServer) {
+  registerListExecutionTasks(server);
   registerCreateTask(server);
+  registerBatchCreateTasks(server);
   registerGetTask(server);
   registerUpdateTask(server);
+  registerBatchUpdateTasks(server);
   registerSetTaskType(server);
+  registerBatchSetTaskType(server);
 }
 
 /* ---------------------------------------------------------------------------
@@ -70,95 +77,6 @@ const TASK_TYPE_HINT = Object.entries(TASK_TYPES)
  * Web 编辑表单回填
  * ------------------------------------------------------------------------- */
 
-function decodeEntities(s: string): string {
-  return s
-    .replace(/&nbsp;/g, " ")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#0?39;/g, "'")
-    .replace(/&amp;/g, "&");
-}
-
-function attr(tag: string, key: string): string | undefined {
-  const m = tag.match(new RegExp(`\\b${key}\\s*=\\s*(['"])([\\s\\S]*?)\\1`, "i"));
-  return m ? decodeEntities(m[2]) : undefined;
-}
-
-/**
- * 只解析真正提交的那张表单。
- * task-edit 的页头、页脚和 `<script>` 模板里会再出现同名 input，
- * PHP 保留最后一个值，会把 name、estimate 这类不该动的字段改掉。
- */
-function formScope(page: string): string {
-  const stripped = page
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "");
-  const dataform = stripped.match(/<form\b[^>]*\bid\s*=\s*(['"])dataform\1[^>]*>[\s\S]*?<\/form>/i);
-  if (dataform) return dataform[0];
-  const post = stripped.match(/<form\b[^>]*\bmethod\s*=\s*(['"])post\1[^>]*>[\s\S]*?<\/form>/i);
-  return post ? post[0] : stripped;
-}
-
-/**
- * 解析禅道编辑页表单，拍平成 `[name, value]` 列表。
- *
- * 为什么要拍平而不是塞进 Record：表单里有 `team[]`、`labels[]`、`files[]` 这类
- * 名字本身带方括号的字段，按数组展开会变成 `team[][]`，字段直接丢掉。
- * 另外 `uid` 是必须一起提交的隐藏字段，漏了会被判成非法请求。
- */
-function parseFormFields(page: string): Array<[string, string]> {
-  const scope = formScope(page);
-  const fields: Array<[string, string]> = [];
-  const skipped = new Set(["submit", "button", "reset", "file", "image"]);
-
-  for (const m of scope.matchAll(/<input\b[^>]*>/gi)) {
-    const tag = m[0];
-    const name = attr(tag, "name");
-    if (!name) continue;
-    const type = (attr(tag, "type") ?? "text").toLowerCase();
-    if (skipped.has(type)) continue;
-    if (/\bdisabled\b/i.test(tag)) continue;
-    const value = attr(tag, "value") ?? "";
-    if (type === "checkbox" || type === "radio") {
-      if (/\bchecked\b/i.test(tag)) fields.push([name, value]);
-    } else {
-      fields.push([name, value]);
-    }
-  }
-
-  for (const m of scope.matchAll(/<select\b([^>]*)>([\s\S]*?)<\/select>/gi)) {
-    const attrs = m[1];
-    const name = attr(attrs, "name");
-    if (!name) continue;
-    if (/\bdisabled\b/i.test(attrs)) continue;
-
-    const all: string[] = [];
-    const chosen: string[] = [];
-    for (const o of m[2].matchAll(/<option\b([^>]*)>/gi)) {
-      const value = attr(o[1], "value") ?? "";
-      all.push(value);
-      if (/\bselected\b/i.test(o[1])) chosen.push(value);
-    }
-
-    if (/\bmultiple\b/i.test(attrs)) {
-      for (const c of chosen) fields.push([name, c]);
-    } else {
-      // 没有 selected 时浏览器会提交第一个 option
-      fields.push([name, chosen.length ? chosen[0] : (all[0] ?? "")]);
-    }
-  }
-
-  for (const m of scope.matchAll(/<textarea\b([^>]*)>([\s\S]*?)<\/textarea>/gi)) {
-    const name = attr(m[1], "name");
-    if (!name) continue;
-    if (/\bdisabled\b/i.test(m[1])) continue;
-    fields.push([name, decodeEntities(m[2])]);
-  }
-
-  return fields;
-}
-
 export type WebFieldOutcome = {
   ok: boolean;
   message: string;
@@ -204,16 +122,6 @@ type TaskFieldPatch = {
   subtask_type?: SubtaskType;
   story?: number;
 };
-
-/** 取某个 select 的全部可选值，用于判断「这个需求能不能挂到当前任务上」 */
-function selectOptionValues(page: string, name: string): string[] {
-  const scope = formScope(page);
-  const m = scope.match(
-    new RegExp(`<select[^>]*name=['"]${name}['"][^>]*>([\\s\\S]*?)</select>`, "i")
-  );
-  if (!m) return [];
-  return [...m[1].matchAll(/<option\b([^>]*)>/gi)].map((o) => attr(o[1], "value") ?? "");
-}
 
 /**
  * 回查任务，把 type / ttsubtasktype / story 里没生效的项补上。
@@ -680,6 +588,489 @@ function registerSetTaskType(server: McpServer) {
             notices
           )
         );
+      } catch (err) {
+        return asError(err);
+      }
+    }
+  );
+}
+
+/* ---------------------------------------------------------------------------
+ * list_execution_tasks：查询执行/迭代下的任务列表
+ * ------------------------------------------------------------------------- */
+
+function registerListExecutionTasks(server: McpServer) {
+  server.tool(
+    "list_execution_tasks",
+    "获取指定执行/迭代下的任务列表（支持按状态、指派人、关联需求、任务类型与关键词筛选），默认返回精简字段以节省上下文 Token。",
+    {
+      execution_id: z.number().int().describe("所属执行/迭代 ID（例如 1507）"),
+      page: z.number().int().min(1).optional().default(1).describe("页码，默认 1"),
+      limit: z.number().int().min(1).max(500).optional().default(100).describe("每页条数，默认 100"),
+      status: z
+        .string()
+        .optional()
+        .describe("按任务状态筛选：wait(未开始), doing(进行中), done(已完成), pause(已暂停), cancel(已取消), closed(已关闭)"),
+      assignedTo: z.string().optional().describe("按指派人账号筛选（如 wwd）"),
+      story: z.number().int().optional().describe("按关联需求 ID 筛选"),
+      type: z.enum(TASK_TYPE_VALUES).optional().describe("按任务类型筛选"),
+      keyword: z.string().optional().describe("按任务名称或 ID 关键词筛选"),
+      compact: z.boolean().optional().default(true).describe("是否返回精简字段（默认 true）"),
+    },
+    async ({ execution_id, page = 1, limit = 100, status, assignedTo, story, type, keyword, compact = true }) => {
+      try {
+        const hasFilter = Boolean(status || assignedTo || story !== undefined || type || keyword);
+        const query: Record<string, unknown> = {
+          page,
+          limit: hasFilter ? Math.max(limit, 200) : limit,
+        };
+        if (status) query.status = status;
+
+        const res = await zentaoApi<ZenTaoPagination<ZenTaoTask> | ZenTaoTask[]>(
+          `/executions/${execution_id}/tasks`,
+          { query }
+        );
+        const raw: ZenTaoTask[] = Array.isArray(res) ? res : (res?.tasks ?? []);
+        let filtered = raw;
+
+        if (status) filtered = filtered.filter((t) => String(t.status ?? "") === status);
+        if (assignedTo) {
+          const want = assignedTo.trim().toLowerCase();
+          filtered = filtered.filter((t) => extractAccount(t.assignedTo).toLowerCase() === want);
+        }
+        if (story !== undefined) {
+          filtered = filtered.filter((t) => Number(t.story ?? 0) === story);
+        }
+        if (type) filtered = filtered.filter((t) => String(t.type ?? "") === type);
+        if (keyword) {
+          filtered = filtered.filter((t) =>
+            matchesKeyword(t as Record<string, unknown>, ["name", "desc", "assignedTo"], keyword)
+          );
+        }
+
+        const tasks = compact
+          ? filtered.map((t) => compactTask(t, TASK_TYPES, SUBTASK_TYPES))
+          : filtered;
+
+        return zentaoOk({
+          execution_id,
+          page,
+          total: Array.isArray(res) ? raw.length : Number(res?.total ?? raw.length),
+          ...(hasFilter ? { matched: filtered.length } : {}),
+          tasks,
+        });
+      } catch (err) {
+        return asError(err);
+      }
+    }
+  );
+}
+
+/* ---------------------------------------------------------------------------
+ * batch_create_tasks：并发批量创建任务（自动关联缺失需求 + 回填子类型）
+ * ------------------------------------------------------------------------- */
+
+async function createSingleTaskForBatch(
+  execution: number,
+  item: {
+    name: string;
+    type?: TaskType;
+    subtask_type?: SubtaskType;
+    assignedTo?: string;
+    estimate?: number;
+    story?: number;
+    module?: number;
+    estStarted?: string;
+    deadline?: string;
+    pri?: number;
+    desc?: string;
+  }
+) {
+  const taskType = item.type ?? "devel";
+  const payload: Record<string, unknown> = {
+    name: item.name,
+    type: taskType,
+    pri: item.pri ?? 3,
+  };
+  if (item.assignedTo !== undefined) payload.assignedTo = item.assignedTo;
+  if (item.estimate !== undefined) payload.estimate = item.estimate;
+  if (item.story !== undefined) payload.story = item.story;
+  if (item.module !== undefined) payload.module = item.module;
+  if (item.estStarted !== undefined) payload.estStarted = item.estStarted;
+  if (item.deadline !== undefined) payload.deadline = item.deadline;
+  if (item.desc !== undefined) payload.desc = item.desc;
+
+  let res: unknown;
+  try {
+    res = await zentaoApi<{ id?: number } | ZenTaoTask>(`/executions/${execution}/tasks`, {
+      method: "POST",
+      body: payload,
+    });
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    if (/预计开始|不能为空|ArgumentCountError/i.test(detail)) {
+      throw new Error(
+        `创建任务失败：${detail}。需确保 name + estStarted + deadline + estimate(>0) 四项齐全`
+      );
+    }
+    throw err;
+  }
+
+  const taskId = (res as { id?: number })?.id;
+  if (!taskId) {
+    return {
+      ok: true,
+      name: item.name,
+      notices: ["禅道未返回任务 ID，无法回查子类型"],
+    };
+  }
+
+  const { detail, applied, notices } = await syncTaskFields(taskId, {
+    type: taskType,
+    subtask_type: item.subtask_type,
+    story: item.story,
+  });
+
+  const storedType = String(detail?.type ?? taskType);
+  const storedSub = detail ? detail.ttsubtasktype : item.subtask_type;
+  return withNotices(
+    {
+      ok: true,
+      id: taskId,
+      name: detail?.name ?? item.name,
+      type: storedType,
+      type_label: TASK_TYPES[storedType as TaskType] ?? storedType,
+      ...(storedSub !== undefined && storedSub !== null && String(storedSub) !== ""
+        ? {
+            ttsubtasktype: String(storedSub),
+            subtask_type_label: SUBTASK_TYPES[storedSub as SubtaskType] ?? String(storedSub),
+          }
+        : {}),
+      ...(detail?.story !== undefined ? { story: detail.story } : item.story !== undefined ? { story: item.story } : {}),
+      ...(detail?.assignedTo ? { assignedTo: extractAccount(detail.assignedTo) } : item.assignedTo ? { assignedTo: item.assignedTo } : {}),
+      estimate: detail?.estimate ?? item.estimate,
+      ...(Object.keys(applied).length ? { applied } : {}),
+    },
+    notices
+  );
+}
+
+function registerBatchCreateTasks(server: McpServer) {
+  server.tool(
+    "batch_create_tasks",
+    "【提速神器】一次并发批量创建多条任务（内置并发池，避免十几轮串行调用）。当 auto_link_stories=true（默认）时，若任务引用的需求尚未关联到目标执行，会先自动一次性批量关联需求，再创建任务并回填 subtask_type。",
+    {
+      execution: z.number().int().describe("所属执行/迭代 ID（必填）"),
+      auto_link_stories: z
+        .boolean()
+        .optional()
+        .default(true)
+        .describe("若任务关联的 story 尚未加入当前执行，是否自动先批量关联（默认 true）"),
+      concurrency: z
+        .number()
+        .int()
+        .min(1)
+        .max(8)
+        .optional()
+        .default(4)
+        .describe("并发数，默认 4（最大 8）"),
+      tasks: z
+        .array(
+          z.object({
+            name: z.string().min(1).describe("任务名称（必填）"),
+            type: z.enum(TASK_TYPE_VALUES).optional().default("devel").describe("任务类型，默认 devel"),
+            subtask_type: z
+              .enum(SUBTASK_TYPE_VALUES)
+              .optional()
+              .describe("任务子类型：develfront=前端，develback=后端（仅 type=devel 有效）"),
+            assignedTo: z.string().optional().describe("指派给的用户账号"),
+            estimate: z.number().describe("预计工时（小时，须大于 0，必填）"),
+            estStarted: z.string().describe("预计开始日期 YYYY-MM-DD（必填）"),
+            deadline: z.string().describe("截止日期 YYYY-MM-DD（必填）"),
+            story: z.number().int().optional().describe("关联的研发需求 ID"),
+            module: z.number().int().optional().describe("所属模块 ID"),
+            pri: z.number().int().min(1).max(4).optional().default(3).describe("优先级 1~4，默认 3"),
+            desc: z.string().optional().describe("任务描述"),
+          })
+        )
+        .min(1)
+        .describe("要批量创建的任务列表"),
+    },
+    async ({ execution, auto_link_stories = true, concurrency = 4, tasks }) => {
+      try {
+        let autoLinkedStories: number[] = [];
+        const preNotices: string[] = [];
+
+        if (auto_link_stories) {
+          const neededStories = [
+            ...new Set(
+              tasks
+                .map((t) => t.story)
+                .filter((id): id is number => typeof id === "number" && id > 0)
+            ),
+          ];
+
+          if (neededStories.length > 0) {
+            try {
+              const linkedRes = await zentaoApi<ZenTaoPagination<ZenTaoStory> | ZenTaoStory[]>(
+                `/executions/${execution}/stories`,
+                { query: { page: 1, limit: 500 } }
+              );
+              const existingList = Array.isArray(linkedRes) ? linkedRes : (linkedRes?.stories ?? []);
+              const existingIds = new Set(existingList.map((s) => Number(s.id)));
+              const missing = neededStories.filter((id) => !existingIds.has(id));
+              if (missing.length > 0) {
+                await linkStoriesToExecutionCore(execution, missing);
+                autoLinkedStories = missing;
+              }
+            } catch (err) {
+              preNotices.push(
+                `自动关联需求预检失败（仍将继续创建任务）：${err instanceof Error ? err.message : String(err)}`
+              );
+            }
+          }
+        }
+
+        const results = await mapWithConcurrency(tasks, concurrency, async (item, index) => {
+          try {
+            const created = await createSingleTaskForBatch(execution, item);
+            return { index, ...created };
+          } catch (err) {
+            return {
+              index,
+              ok: false,
+              name: item.name,
+              error: err instanceof Error ? err.message : String(err),
+            };
+          }
+        });
+
+        const succeeded = results.filter((r) => r.ok).length;
+        const failed = results.length - succeeded;
+
+        return zentaoOk({
+          execution,
+          total: results.length,
+          succeeded,
+          failed,
+          ...(autoLinkedStories.length > 0 ? { auto_linked_stories: autoLinkedStories } : {}),
+          ...(preNotices.length > 0 ? { notices: preNotices } : {}),
+          items: results,
+        });
+      } catch (err) {
+        return asError(err);
+      }
+    }
+  );
+}
+
+/* ---------------------------------------------------------------------------
+ * batch_update_tasks：并发批量更新任务属性
+ * ------------------------------------------------------------------------- */
+
+async function updateSingleTaskForBatch(args: {
+  task_id: number;
+  subtask_type?: SubtaskType;
+  name?: string;
+  execution?: number;
+  type?: TaskType;
+  assignedTo?: string;
+  estimate?: number;
+  story?: number;
+  module?: number;
+  estStarted?: string;
+  deadline?: string;
+  pri?: number;
+  desc?: string;
+}) {
+  const { task_id, subtask_type, ...updates } = args;
+  const inputUpdates: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(updates)) {
+    if (v !== undefined && v !== null) inputUpdates[k] = v;
+  }
+  if (Object.keys(inputUpdates).length === 0 && subtask_type === undefined) {
+    throw new Error("至少需要提供一个要修改的字段");
+  }
+
+  const currentTask = await zentaoApi<ZenTaoTask>(`/tasks/${task_id}`);
+  const mergedBody: Record<string, unknown> = {};
+  const preservedExecution =
+    currentTask.execution ??
+    (currentTask as { executionID?: number }).executionID ??
+    currentTask.project;
+  if (preservedExecution !== undefined && preservedExecution !== null) {
+    mergedBody.execution = preservedExecution;
+    mergedBody.executionID = preservedExecution;
+  }
+  if (currentTask.story) mergedBody.story = currentTask.story;
+  if (currentTask.module) mergedBody.module = currentTask.module;
+  if (currentTask.name) mergedBody.name = currentTask.name;
+  if (currentTask.type) mergedBody.type = currentTask.type;
+  if (currentTask.pri !== undefined) mergedBody.pri = currentTask.pri;
+  if (currentTask.estimate !== undefined) mergedBody.estimate = currentTask.estimate;
+  if (currentTask.desc) mergedBody.desc = currentTask.desc;
+  if (currentTask.estStarted) mergedBody.estStarted = currentTask.estStarted;
+  if (currentTask.deadline) mergedBody.deadline = currentTask.deadline;
+  const assigned = extractAccount(currentTask.assignedTo);
+  if (assigned) mergedBody.assignedTo = assigned;
+
+  for (const [k, v] of Object.entries(inputUpdates)) {
+    mergedBody[k] = v;
+    if (k === "execution") mergedBody.executionID = v;
+  }
+
+  if (Object.keys(inputUpdates).length > 0) {
+    await zentaoApi(`/tasks/${task_id}`, { method: "PUT", body: mergedBody });
+  }
+
+  const { detail, applied, notices } = await syncTaskFields(task_id, {
+    type: inputUpdates.type as TaskType | undefined,
+    subtask_type,
+    story: inputUpdates.story as number | undefined,
+  });
+
+  return withNotices(
+    {
+      ok: true,
+      ...(detail ? compactTask(detail, TASK_TYPES, SUBTASK_TYPES) : { id: task_id }),
+      ...(Object.keys(applied).length ? { applied } : {}),
+    },
+    notices
+  );
+}
+
+function registerBatchUpdateTasks(server: McpServer) {
+  server.tool(
+    "batch_update_tasks",
+    "【提速神器】并发批量修改多条任务的属性（工时、指派人、截止日期、类型/子类型、关联需求等），每条均采用先查后合策略防止丢失未修改字段。",
+    {
+      concurrency: z.number().int().min(1).max(8).optional().default(4).describe("并发数，默认 4"),
+      tasks: z
+        .array(
+          z.object({
+            task_id: z.number().int().describe("任务 ID（必填）"),
+            name: z.string().min(1).optional(),
+            execution: z.number().int().optional(),
+            type: z.enum(TASK_TYPE_VALUES).optional(),
+            subtask_type: z.enum(SUBTASK_TYPE_VALUES).optional(),
+            assignedTo: z.string().optional(),
+            estimate: z.number().optional(),
+            story: z.number().int().optional(),
+            module: z.number().int().optional(),
+            estStarted: z.string().optional(),
+            deadline: z.string().optional(),
+            pri: z.number().int().min(1).max(4).optional(),
+            desc: z.string().optional(),
+          })
+        )
+        .min(1)
+        .describe("要批量修改的任务项列表"),
+    },
+    async ({ concurrency = 4, tasks }) => {
+      try {
+        const results = await mapWithConcurrency(tasks, concurrency, async (item) => {
+          try {
+            return await updateSingleTaskForBatch(item);
+          } catch (err) {
+            return {
+              ok: false,
+              id: item.task_id,
+              error: err instanceof Error ? err.message : String(err),
+            };
+          }
+        });
+        const succeeded = results.filter((r) => r.ok).length;
+        return zentaoOk({
+          total: results.length,
+          succeeded,
+          failed: results.length - succeeded,
+          items: results,
+        });
+      } catch (err) {
+        return asError(err);
+      }
+    }
+  );
+}
+
+/* ---------------------------------------------------------------------------
+ * batch_set_task_type：批量只改任务类型/子类型
+ * ------------------------------------------------------------------------- */
+
+function registerBatchSetTaskType(server: McpServer) {
+  server.tool(
+    "batch_set_task_type",
+    "【提速神器】并发批量纠正多条任务的任务类型(type)与子类型(subtask_type)，不触碰其它字段。支持两种传参：1) 传 task_ids + 统一的 type/subtask_type；2) 传逐条定制的 items 数组。",
+    {
+      task_ids: z.array(z.number().int()).optional().describe("批量任务 ID 列表（配合统一的 type/subtask_type 使用）"),
+      type: z.enum(TASK_TYPE_VALUES).optional().describe("统一设置的任务类型（配合 task_ids 使用）"),
+      subtask_type: z
+        .enum(SUBTASK_TYPE_VALUES)
+        .optional()
+        .describe("统一设置的任务子类型：develfront=前端 / develback=后端（配合 task_ids 使用）"),
+      items: z
+        .array(
+          z.object({
+            task_id: z.number().int(),
+            type: z.enum(TASK_TYPE_VALUES).optional(),
+            subtask_type: z.enum(SUBTASK_TYPE_VALUES).optional(),
+          })
+        )
+        .optional()
+        .describe("逐条定制修改列表（与 task_ids 二选一）"),
+      concurrency: z.number().int().min(1).max(8).optional().default(4).describe("并发数，默认 4"),
+    },
+    async ({ task_ids, type, subtask_type, items, concurrency = 4 }) => {
+      try {
+        const workList: Array<{ task_id: number; type?: TaskType; subtask_type?: SubtaskType }> =
+          items && items.length > 0
+            ? items
+            : (task_ids ?? []).map((id) => ({ task_id: id, type, subtask_type }));
+
+        if (workList.length === 0) {
+          return asError(new Error("请提供 task_ids 或 items 任务列表"));
+        }
+
+        const results = await mapWithConcurrency(workList, concurrency, async (item) => {
+          if (item.type === undefined && item.subtask_type === undefined) {
+            return { ok: false, id: item.task_id, error: "缺少 type 或 subtask_type" };
+          }
+          try {
+            const { detail, applied, notices } = await syncTaskFields(item.task_id, {
+              type: item.type,
+              subtask_type: item.subtask_type,
+            });
+            if (!detail) {
+              return { ok: false, id: item.task_id, error: `无法读取任务 #${item.task_id}` };
+            }
+            return withNotices(
+              {
+                ok: true,
+                id: item.task_id,
+                name: detail.name,
+                type: detail.type,
+                type_label: TASK_TYPES[detail.type as TaskType] ?? detail.type,
+                ttsubtasktype: detail.ttsubtasktype ?? null,
+                applied,
+              },
+              notices
+            );
+          } catch (err) {
+            return {
+              ok: false,
+              id: item.task_id,
+              error: err instanceof Error ? err.message : String(err),
+            };
+          }
+        });
+
+        const succeeded = results.filter((r) => r.ok).length;
+        return zentaoOk({
+          total: results.length,
+          succeeded,
+          failed: results.length - succeeded,
+          items: results,
+        });
       } catch (err) {
         return asError(err);
       }

@@ -1,8 +1,12 @@
 import { z } from "zod";
-import { asError, postZentaoForm, zentaoApi, zentaoOk } from "../client.js";
-import { buildStoryEditForm, preservedAttributes, shouldSubmitStoryEditForm, STANDARD_UPDATE_KEYS, } from "../storyPreserve.js";
+import { asError, postZentaoForm, submitWebFormPairs, webGetHtml, zentaoApi, zentaoOk } from "../client.js";
+import { applyStoryUpdatesToFormFields, buildStoryEditForm, preservedAttributes, shouldSubmitStoryEditForm, STANDARD_UPDATE_KEYS, } from "../storyPreserve.js";
+import { compactStory, mapWithConcurrency, matchesKeyword } from "../utils.js";
+import { parseFormFields } from "../webForm.js";
+import { linkStoriesToExecutionCore } from "./execution.js";
 export function registerStoryTools(server) {
     registerCreateStory(server);
+    registerBatchCreateStories(server);
     registerGetStory(server);
     registerListStories(server);
     registerChangeStory(server);
@@ -67,18 +71,148 @@ function registerGetStory(server) {
     });
 }
 function registerListStories(server) {
-    server.tool("list_stories", "获取指定产品下的需求列表（支持分页与状态筛选），便于获取需求 ID 进行后续查看或变更。", {
+    server.tool("list_stories", "获取指定产品下的需求列表（支持分页、状态与关键词筛选），默认返回精简字段以节省 90% 上下文 Token（需要完整描述请用 get_story 或传 compact=false）。", {
         product_id: z.number().int().describe("所属产品 ID"),
         page: z.number().int().min(1).optional().default(1).describe("页码，默认 1"),
-        limit: z.number().int().min(1).max(100).optional().default(20).describe("每页条数，默认 20"),
+        limit: z.number().int().min(1).max(200).optional().default(50).describe("每页条数，默认 50"),
         status: z.string().optional().describe("按需求状态筛选，如 active(激活), draft(草稿), changed(已变更), closed(已关闭) 等"),
-    }, async ({ product_id, page = 1, limit = 20, status }) => {
+        keyword: z.string().optional().describe("按需求标题、关键词或 ID 模糊筛选"),
+        compact: z.boolean().optional().default(true).describe("是否返回精简字段（默认 true，不含长 HTML spec/verify）"),
+    }, async ({ product_id, page = 1, limit = 50, status, keyword, compact = true }) => {
         try {
-            const query = { page, limit };
+            const query = {
+                page,
+                limit: keyword ? Math.max(limit, 200) : limit,
+            };
             if (status)
                 query.status = status;
             const res = await zentaoApi(`/products/${product_id}/stories`, { query });
-            return zentaoOk(res);
+            const raw = Array.isArray(res) ? res : (res?.stories ?? []);
+            const filtered = keyword
+                ? raw.filter((s) => matchesKeyword(s, ["title", "keywords", "stage", "assignedTo"], keyword))
+                : raw;
+            const stories = compact ? filtered.map(compactStory) : filtered;
+            return zentaoOk({
+                page,
+                total: Array.isArray(res) ? raw.length : Number(res?.total ?? raw.length),
+                ...(keyword ? { matched: filtered.length } : {}),
+                limit,
+                stories,
+            });
+        }
+        catch (err) {
+            return asError(err);
+        }
+    });
+}
+function registerBatchCreateStories(server) {
+    server.tool("batch_create_stories", "【提速神器】并发批量创建多条需求，并可选一次性自动关联到指定执行/迭代（execution_id）。用 1 次调用替代十几轮逐条建需求与关联操作。", {
+        product: z.number().int().describe("所属产品 ID（必填）"),
+        plan: z.number().int().optional().describe("默认关联的产品计划 ID（单条未传 plan 时使用）"),
+        module: z.number().int().optional().describe("默认所属模块 ID（单条未传 module 时使用）"),
+        execution_id: z
+            .number()
+            .int()
+            .optional()
+            .describe("可选：创建完成后一次性自动将这批需求全部关联到此执行/迭代 ID"),
+        concurrency: z.number().int().min(1).max(8).optional().default(4).describe("并发数，默认 4"),
+        stories: z
+            .array(z.object({
+            title: z.string().min(1).describe("需求名称/标题（必填）"),
+            spec: z.string().optional().describe("需求详细描述"),
+            verify: z.string().optional().describe("验收标准"),
+            pri: z.number().int().min(1).max(4).optional().default(3).describe("优先级 1~4，默认 3"),
+            category: z
+                .enum(["feature", "interface", "performance", "safe", "experience", "other"])
+                .optional()
+                .default("feature")
+                .describe("需求类型，默认 feature"),
+            module: z.number().int().optional().describe("所属模块 ID"),
+            plan: z.number().int().optional().describe("关联产品计划 ID"),
+            assignedTo: z.string().optional().describe("指派给的用户账号"),
+            source: z.string().optional().describe("需求来源"),
+        }))
+            .min(1)
+            .describe("要批量创建的需求列表"),
+    }, async ({ product, plan: defaultPlan, module: defaultModule, execution_id, concurrency = 4, stories }) => {
+        try {
+            const results = await mapWithConcurrency(stories, concurrency, async (item, index) => {
+                try {
+                    const payload = {
+                        product,
+                        title: item.title,
+                        pri: item.pri ?? 3,
+                        category: item.category ?? "feature",
+                    };
+                    const finalModule = item.module ?? defaultModule;
+                    const finalPlan = item.plan ?? defaultPlan;
+                    if (item.spec !== undefined)
+                        payload.spec = item.spec;
+                    if (item.verify !== undefined)
+                        payload.verify = item.verify;
+                    if (finalModule !== undefined)
+                        payload.module = finalModule;
+                    if (finalPlan !== undefined)
+                        payload.plan = finalPlan;
+                    if (item.assignedTo !== undefined)
+                        payload.assignedTo = item.assignedTo;
+                    if (item.source !== undefined)
+                        payload.source = item.source;
+                    const created = await zentaoApi("/stories", {
+                        method: "POST",
+                        body: payload,
+                    });
+                    return {
+                        index,
+                        ok: true,
+                        id: created?.id,
+                        title: created?.title ?? item.title,
+                        status: created?.status,
+                        plan: created?.plan ?? finalPlan,
+                        module: created?.module ?? finalModule,
+                    };
+                }
+                catch (err) {
+                    return {
+                        index,
+                        ok: false,
+                        title: item.title,
+                        error: err instanceof Error ? err.message : String(err),
+                    };
+                }
+            });
+            const createdIds = results
+                .filter((r) => r.ok && typeof r.id === "number" && r.id > 0)
+                .map((r) => r.id);
+            let executionLinked = false;
+            let executionLinkError;
+            if (execution_id && createdIds.length > 0) {
+                try {
+                    const productsMap = {};
+                    for (const id of createdIds)
+                        productsMap[String(id)] = product;
+                    await linkStoriesToExecutionCore(execution_id, createdIds, productsMap);
+                    executionLinked = true;
+                }
+                catch (err) {
+                    executionLinkError = err instanceof Error ? err.message : String(err);
+                }
+            }
+            const succeeded = results.filter((r) => r.ok).length;
+            return zentaoOk({
+                product,
+                total: results.length,
+                succeeded,
+                failed: results.length - succeeded,
+                ...(execution_id
+                    ? {
+                        execution_id,
+                        execution_linked: executionLinked,
+                        ...(executionLinkError ? { execution_link_error: executionLinkError } : {}),
+                    }
+                    : {}),
+                items: results,
+            });
         }
         catch (err) {
             return asError(err);
@@ -145,12 +279,39 @@ function registerChangeStory(server) {
         }
     });
 }
-async function submitStoryEditForm(storyId, formBody) {
+async function submitStoryEditForm(storyId, currentStory, inputUpdates) {
     const paths = [
         `/story-edit-${storyId}-default-story.html`,
         `/index.php?m=story&f=edit&storyID=${storyId}&from=default-story`,
         `/story-edit-${storyId}.html`,
     ];
+    // 第一优先：先用 Web 会话 GET 真实编辑页 HTML，原样解析表单字段（保留库里原始的
+    // lastEditedDate 如 0001-01-01 00:00:00 以及真实 uid、plan[]、stages[0] 等），再叠加修改并提交
+    for (const editPath of paths) {
+        let html;
+        try {
+            html = await webGetHtml(editPath);
+        }
+        catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (/user-deny|Token 无效|未登录/i.test(msg)) {
+                throw err;
+            }
+            continue;
+        }
+        const baseFields = parseFormFields(html);
+        const hasStoryForm = baseFields.some(([k]) => k === "lastEditedDate" || k === "title" || k === "spec");
+        if (!hasStoryForm)
+            continue;
+        const mergedPairs = applyStoryUpdatesToFormFields(baseFields, inputUpdates);
+        const outcome = await submitWebFormPairs(editPath, mergedPairs);
+        if (!outcome.ok) {
+            throw new Error(`无法通过 Web 编辑页保存需求 #${storyId}：${outcome.message}`);
+        }
+        return;
+    }
+    // 兜底：若目标环境无法 GET 编辑页 HTML（例如精简 Mock），回退到基于 REST 详情构造表单提交
+    const formBody = buildStoryEditForm(currentStory, inputUpdates);
     let lastError;
     for (const path of paths) {
         try {
@@ -189,8 +350,7 @@ async function applyStoryUpdates(story_id, updates) {
         // 由于 REST API PUT 会静默忽略富文本字段，必须走 Web 编辑页接口，并带上 lastEditedDate 防并发编辑令牌与 needNotReview: 1
         const needWebForm = shouldSubmitStoryEditForm(currentStory, inputUpdates);
         if (needWebForm) {
-            const formBody = buildStoryEditForm(currentStory, inputUpdates);
-            await submitStoryEditForm(story_id, formBody);
+            await submitStoryEditForm(story_id, currentStory, inputUpdates);
             // Web 端 story-edit 表单已全量保存（包含属性、计划、描述、验收标准与扩展字段），
             // 严禁在此之后再次调用 REST PUT，否则 REST 接口会因缺少 spec/verify 字段而重置需求描述
         }

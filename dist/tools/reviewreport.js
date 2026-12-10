@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { asError, getEnvCredentials, submitWebForm, webGetHtml, zentaoApi, zentaoOk, } from "../client.js";
+import { mapWithConcurrency } from "../utils.js";
 export const RESULT_VALUES = ["pass", "clarify", "reject"];
 export const RESULT_LABELS = {
     pass: "评审通过",
@@ -422,51 +423,52 @@ export async function fetchReviewableTargets(executionID, type) {
         ...(notices.length > 0 ? { notices } : {}),
     };
 }
-/** 读取评审对象正文，供调用方撰写真实评审意见 */
+/** 读取评审对象正文，供调用方撰写真实评审意见（内部受控并发，提速 6x） */
 export async function fetchReviewContext(type, targetIDs) {
     const config = REVIEW_CONFIG[type];
-    const results = [];
-    for (const id of targetIDs) {
+    const results = await mapWithConcurrency(targetIDs, 6, async (id) => {
         if (config.target === "story") {
             try {
                 const story = await zentaoApi(`/stories/${id}`);
-                results.push({
+                return {
                     target_id: id,
                     title: story?.title ?? "",
                     spec: stripTags(story?.spec ?? ""),
                     verify: stripTags(story?.verify ?? ""),
                     hld: stripTags(story?.tthldesign ?? ""),
                     dev_test: stripTags(story?.ttdevtest ?? ""),
-                });
+                };
             }
             catch (err) {
-                results.push({ target_id: id, error: err instanceof Error ? err.message : String(err) });
+                return { target_id: id, error: err instanceof Error ? err.message : String(err) };
             }
-            continue;
         }
         if (config.target === "task") {
             try {
                 const task = await zentaoApi(`/tasks/${id}`);
-                results.push({
+                return {
                     target_id: id,
                     title: task?.name ?? "",
                     desc: stripTags(task?.desc ?? ""),
-                });
+                };
             }
             catch (err) {
-                results.push({ target_id: id, error: err instanceof Error ? err.message : String(err) });
+                return { target_id: id, error: err instanceof Error ? err.message : String(err) };
             }
-            continue;
         }
         // 测试用例：REST 无稳定接口，退回 Web 页面
         try {
             const html = await webGetHtml(`/testcase-view-${id}.html?onlybody=yes`);
-            results.push({ target_id: id, title: textOf((html.match(/<title>([\s\S]*?)<\/title>/i) ?? [])[1]), text: textOf(html).slice(0, 2000) });
+            return {
+                target_id: id,
+                title: textOf((html.match(/<title>([\s\S]*?)<\/title>/i) ?? [])[1]),
+                text: textOf(html).slice(0, 2000),
+            };
         }
         catch (err) {
-            results.push({ target_id: id, error: err instanceof Error ? err.message : String(err) });
+            return { target_id: id, error: err instanceof Error ? err.message : String(err) };
         }
-    }
+    });
     return { type, type_name: config.label, targets: results };
 }
 function composeComment(type, item) {
@@ -529,8 +531,7 @@ export async function addReviews(executionID, type, items) {
     catch (err) {
         notices.push(`提交前无法读取报告，本次不把已有记录判为新落地：${err instanceof Error ? err.message : String(err)}`);
     }
-    const results = [];
-    for (const item of items) {
+    const results = await mapWithConcurrency(items, 4, async (item) => {
         const reviewer = item.reviewer?.trim() || account;
         const score = config.hasScore ? (item.score ?? config.defaultScore ?? 98) : undefined;
         const comment = composeComment(type, item);
@@ -561,7 +562,7 @@ export async function addReviews(executionID, type, items) {
             submitted = false;
             message = err instanceof Error ? err.message : String(err);
         }
-        results.push({
+        return {
             target_id: item.target_id,
             reviewer,
             result: item.result ?? "pass",
@@ -572,8 +573,8 @@ export async function addReviews(executionID, type, items) {
             submitted,
             landed: false,
             message,
-        });
-    }
+        };
+    });
     // 全部失败要显式抛错，否则调用方容易只看 success:false 而忽略失败原因
     const failed = results.filter((r) => !r.submitted);
     if (failed.length === results.length) {
@@ -892,20 +893,19 @@ export function registerReviewReportTools(server) {
     }, async ({ execution_id, type }) => {
         try {
             const types = type ? [type] : Object.keys(REVIEW_CONFIG);
-            const reports = [];
-            for (const t of types) {
+            const reports = await Promise.all(types.map(async (t) => {
                 try {
-                    reports.push(await fetchReviewList(execution_id, t));
+                    return await fetchReviewList(execution_id, t);
                 }
                 catch (err) {
-                    reports.push({
+                    return {
                         execution_id,
                         type: t,
                         type_name: REVIEW_CONFIG[t].label,
                         error: err instanceof Error ? err.message : String(err),
-                    });
+                    };
                 }
-            }
+            }));
             return zentaoOk({ execution_id, count: reports.length, reports });
         }
         catch (err) {

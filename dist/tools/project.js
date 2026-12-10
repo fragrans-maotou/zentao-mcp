@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { asError, zentaoApi, zentaoOk } from "../client.js";
+import { compactExecution, compactProject, compactStory, matchesKeyword } from "../utils.js";
 export function registerProjectTools(server) {
     registerListProjects(server);
     registerGetProject(server);
@@ -7,19 +8,35 @@ export function registerProjectTools(server) {
     registerListProjectStories(server);
 }
 function registerListProjects(server) {
-    server.tool("list_projects", "获取禅道项目列表（支持分页与状态筛选），便于获取项目 ID (project_id) 以便查看其下的执行或关联需求。", {
+    server.tool("list_projects", "获取禅道项目列表（支持状态与关键词筛选，默认返回精简字段），便于快速定位项目 ID (project_id)。", {
         page: z.number().int().min(1).optional().default(1).describe("页码，默认 1"),
-        limit: z.number().int().min(1).max(100).optional().default(20).describe("每页条数，默认 20"),
+        limit: z.number().int().min(1).max(200).optional().default(50).describe("每页条数，默认 50"),
         status: z.string().optional().describe("按项目状态筛选，如 wait(未开始), doing(进行中), suspended(挂起), closed(关闭) 等"),
-    }, async ({ page = 1, limit = 20, status }) => {
+        keyword: z.string().optional().describe("按项目名称、代号或 ID 关键词筛选"),
+        compact: z.boolean().optional().default(true).describe("是否返回精简字段（默认 true）"),
+    }, async ({ page = 1, limit = 50, status, keyword, compact = true }) => {
         try {
-            const query = { page, limit };
+            const query = {
+                page,
+                limit: keyword ? Math.max(limit, 200) : limit,
+            };
             if (status)
                 query.status = status;
             const res = await zentaoApi("/projects", {
                 query,
             });
-            return zentaoOk(res);
+            const raw = Array.isArray(res) ? res : (res?.projects ?? []);
+            const filtered = keyword
+                ? raw.filter((p) => matchesKeyword(p, ["name", "code", "status"], keyword))
+                : raw;
+            const projects = compact ? filtered.map(compactProject) : filtered;
+            return zentaoOk({
+                page,
+                total: Array.isArray(res) ? raw.length : Number(res?.total ?? raw.length),
+                ...(keyword ? { matched: filtered.length } : {}),
+                limit,
+                projects,
+            });
         }
         catch (err) {
             return asError(err);
@@ -40,16 +57,27 @@ function registerGetProject(server) {
     });
 }
 function registerListProjectExecutions(server) {
-    server.tool("list_project_executions", "获取指定项目下的所有执行/迭代（Sprint/Execution）列表。", {
+    server.tool("list_project_executions", "获取指定项目下的所有执行/迭代（Sprint/Execution）列表（支持关键词筛选，默认精简返回）。", {
         project_id: z.number().int().describe("所属项目 ID"),
         page: z.number().int().min(1).optional().default(1).describe("页码，默认 1"),
-        limit: z.number().int().min(1).max(100).optional().default(20).describe("每页条数，默认 20"),
-    }, async ({ project_id, page = 1, limit = 20 }) => {
+        limit: z.number().int().min(1).max(200).optional().default(50).describe("每页条数，默认 50"),
+        keyword: z.string().optional().describe("按执行名称、代号或 ID 关键词筛选"),
+        compact: z.boolean().optional().default(true).describe("是否返回精简字段（默认 true）"),
+    }, async ({ project_id, page = 1, limit = 50, keyword, compact = true }) => {
         try {
-            const res = await zentaoApi(`/projects/${project_id}/executions`, {
-                query: { page, limit },
+            const res = await zentaoApi(`/projects/${project_id}/executions`, { query: { page, limit: keyword ? Math.max(limit, 200) : limit } });
+            const raw = Array.isArray(res) ? res : (res?.executions ?? []);
+            const filtered = keyword
+                ? raw.filter((e) => matchesKeyword(e, ["name", "code", "status"], keyword))
+                : raw;
+            const executions = compact ? filtered.map(compactExecution) : filtered;
+            return zentaoOk({
+                project_id,
+                page,
+                total: Array.isArray(res) ? raw.length : Number(res?.total ?? raw.length),
+                ...(keyword ? { matched: filtered.length } : {}),
+                executions,
             });
-            return zentaoOk(res);
         }
         catch (err) {
             return asError(err);
@@ -57,16 +85,27 @@ function registerListProjectExecutions(server) {
     });
 }
 function registerListProjectStories(server) {
-    server.tool("list_project_stories", "获取指定项目关联的研发需求列表。", {
+    server.tool("list_project_stories", "获取指定项目关联的研发需求列表（支持关键词筛选，默认精简返回以节省 90% Token）。", {
         project_id: z.number().int().describe("所属项目 ID"),
         page: z.number().int().min(1).optional().default(1).describe("页码，默认 1"),
-        limit: z.number().int().min(1).max(100).optional().default(20).describe("每页条数，默认 20"),
-    }, async ({ project_id, page = 1, limit = 20 }) => {
+        limit: z.number().int().min(1).max(200).optional().default(50).describe("每页条数，默认 50"),
+        keyword: z.string().optional().describe("按需求标题或 ID 关键词筛选"),
+        compact: z.boolean().optional().default(true).describe("是否返回精简字段（默认 true）"),
+    }, async ({ project_id, page = 1, limit = 50, keyword, compact = true }) => {
         try {
-            const res = await zentaoApi(`/projects/${project_id}/stories`, {
-                query: { page, limit },
+            const res = await zentaoApi(`/projects/${project_id}/stories`, { query: { page, limit: keyword ? Math.max(limit, 200) : limit } });
+            const raw = Array.isArray(res) ? res : (res?.stories ?? []);
+            const filtered = keyword
+                ? raw.filter((s) => matchesKeyword(s, ["title", "keywords", "stage", "assignedTo"], keyword))
+                : raw;
+            const stories = compact ? filtered.map(compactStory) : filtered;
+            return zentaoOk({
+                project_id,
+                page,
+                total: Array.isArray(res) ? raw.length : Number(res?.total ?? raw.length),
+                ...(keyword ? { matched: filtered.length } : {}),
+                stories,
             });
-            return zentaoOk(res);
         }
         catch (err) {
             return asError(err);

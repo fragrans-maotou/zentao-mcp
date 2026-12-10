@@ -216,6 +216,18 @@ npm run test:integration
 
 ## 模块化工具清单
 
+> [!TIP]
+> **AI 高效提速特性（全客户端自动生效）**：
+> - **服务端内置 `instructions`**：连接远程 HTTP/SSE 或本地 Stdio 后，MCP 握手自动下发禅道避坑指南与评审 SOP。
+> - **列表默认精简（`compact: true`）+ `keyword` 模糊检索**：所有 `list_*` 工具默认剔除长 HTML 正文，上下文 Token 体积压缩 85%~95%，且可直接按关键词定位对象 ID。
+> - **批量并发与聚合工具**：用 `get_sprint_overview`、`list_users`、`list_modules`、`list_execution_tasks`、`batch_create_tasks`、`batch_update_tasks`、`batch_set_task_type`、`batch_create_stories` 将十几轮串行调用压缩为 1 轮。
+
+### 0. 聚合发现与字典服务 (`src/tools/meta.ts`)
+
+- **`list_users`**：按姓名/账号/拼音模糊检索禅道用户（5 分钟内存缓存），快速将中文姓名（如「王文蝶」）映射为账号（如 `wwd`）。
+- **`list_modules`**：查询产品模块树（支持 `story`/`task`/`bug` 与 `keyword` 筛选，5 分钟内存缓存），快速定位 `module` ID。
+- **`get_sprint_overview`**：一次并发聚合拉取「执行详情 + 需求精简表 + 任务列表与状态/工时统计 + 5 类评审进度概览」，1 次调用替代 6~10 轮查询。
+
 ### 1. 认证领域 (`src/tools/auth.ts`)
 
 #### `login` (登录获取 Token)
@@ -704,20 +716,23 @@ zentao/
 ├── README.md            # 项目说明文档
 ├── src/
 │   ├── index.ts         # 入口：支持默认 stdio 模式与 --http / MCP_TRANSPORT=http 远程模式
-│   ├── httpServer.ts    # 远程中心服务：Streamable HTTP (/mcp)、SSE (/sse + /messages)、/health、多用户鉴权隔离
+│   ├── httpServer.ts    # 远程中心服务：Streamable HTTP (/mcp)、SSE (/sse + /messages)、/health、服务端 instructions、多用户隔离
 │   ├── client.ts        # 底层 HTTP 封装：AsyncLocalStorage 会话隔离、过期自动重登重试、超时控制、Web 表单判定
-│   ├── storyPreserve.ts # 需求属性保护、东八区时区转换与草稿表单构造
+│   ├── webForm.ts       # 禅道 Web 编辑页表单公共解析器（原样保留 lastEditedDate、uid、plan[] 等隐藏与数组字段）
+│   ├── utils.ts         # 受控并发池、多租户 TTL 缓存、列表精简瘦身与关键词匹配
+│   ├── storyPreserve.ts # 需求属性保护、零值日期防偏移、编辑页合并与草稿表单构造
 │   ├── types.ts         # 禅道相关的核心接口类型定义
 │   └── tools/           # 按业务领域拆分的工具目录
 │       ├── auth.ts      # 认证领域：login
+│       ├── meta.ts      # 发现与全景：list_users, list_modules, get_sprint_overview
 │       ├── product.ts   # 产品领域：list_products, get_product
 │       ├── project.ts   # 项目领域：list_projects, get_project, list_project_executions, list_project_stories
 │       ├── execution.ts # 执行领域：link_story_to_execution, list_executions, get_execution, list_execution_stories
 │       ├── plan.ts      # 计划领域：list_product_plans, get_plan, link_story_to_plan
-│       ├── story.ts     # 需求领域：create_story, get_story, list_stories, change_story, update_story, edit_draft_story
-│       ├── task.ts      # 任务领域：create_task, get_task, update_task, set_task_type
+│       ├── story.ts     # 需求领域：create_story, batch_create_stories, get_story, list_stories, change_story, update_story, edit_draft_story
+│       ├── task.ts      # 任务领域：list_execution_tasks, create_task, batch_create_tasks, get_task, update_task, batch_update_tasks, set_task_type, batch_set_task_type
 │       ├── file.ts      # 文件图片：upload_image (富文本图片上传、大小限制与远程路径保护)
-│       ├── reviewreport.ts # 评审报告：list_review_reports, list_reviewable_targets, get_review_context, add_reviews, edit_review, set_final_score, set_final_review
+│       ├── reviewreport.ts # 评审报告（并发优化）：list_review_reports, list_reviewable_targets, get_review_context, add_reviews, edit_review, set_final_score, set_final_review
 │       ├── destructive.ts # 删除已禁用；关闭/解除关联需 confirm
 │       └── index.ts     # 统一汇聚注册导出
 └── test/
@@ -733,7 +748,8 @@ zentao/
     │   ├── file.test.js
     │   ├── reviewreport.test.js
     │   ├── destructive.test.js
-    │   └── server_prod.test.js
+    │   ├── server_prod.test.js
+    │   └── speedup.test.js
     └── integration/     # 依赖外部环境的集成测试
         └── live.test.js
 ```

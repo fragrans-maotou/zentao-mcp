@@ -9,9 +9,11 @@ import { registerTaskTools } from "./task.js";
 import { registerFileTools } from "./file.js";
 import { registerReviewReportTools } from "./reviewreport.js";
 import { registerDestructiveTools } from "./destructive.js";
+import { registerMetaTools } from "./meta.js";
 
 export function registerTools(server: McpServer) {
   registerAuthTools(server);
+  registerMetaTools(server);
   registerProductTools(server);
   registerProjectTools(server);
   registerExecutionTools(server);

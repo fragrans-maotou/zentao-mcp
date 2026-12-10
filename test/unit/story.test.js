@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { connectMcp, readBody, startMockZentao } from "../helper.js";
+import { formatToZentaoDate } from "../../dist/storyPreserve.js";
 
 function setupMockServer(handler) {
   return startMockZentao(async (req, res) => {
@@ -656,6 +657,121 @@ test("unit/story: edit_draft_story 在禅道服务端返回 result: fail 拒绝�
     await client.close();
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test("unit/story: edit_draft_story 优先解析真实编辑页表单，原样保留 lastEditedDate=0001-01-01 00:00:00 与 uid", { timeout: 15_000 }, async () => {
+  let postedParams = null;
+  const editPageHtml = `<!DOCTYPE html><html><body>
+    <form method="post" id="dataform">
+      <input type="hidden" name="lastEditedDate" value="0001-01-01 00:00:00" />
+      <input type="hidden" name="uid" value="real-form-uid-789" />
+      <input type="hidden" name="product" value="48" />
+      <input type="hidden" name="branch" value="0" />
+      <input type="hidden" name="status" value="draft" />
+      <input type="hidden" name="stages[0]" value="wait" />
+      <input type="text" name="title" value="从未编辑过的新草稿" />
+      <textarea name="spec">旧需求描述</textarea>
+      <textarea name="verify">旧验收标准</textarea>
+      <select name="plan[]" multiple>
+        <option value="662" selected="selected">迭代一</option>
+      </select>
+      <input type="text" name="ttnetsafe" value="" />
+      <select name="ttplan">
+        <option value="" selected="selected"></option>
+        <option value="inplan">计划内</option>
+        <option value="outplan">计划外</option>
+      </select>
+      <select name="ttisperformance">
+        <option value="" selected="selected"></option>
+        <option value="1">否</option>
+        <option value="2">是</option>
+      </select>
+      <input type="checkbox" name="needNotReview" value="1" />
+    </form>
+  </body></html>`;
+
+  const currentStory = {
+    id: 47599,
+    product: 48,
+    title: "从未编辑过的新草稿",
+    status: "draft",
+    spec: "旧需求描述",
+    verify: "旧验收标准",
+    // REST API 会把库里的 0001-01-01 00:00:00 序列化成 UTC ISO
+    lastEditedDate: "0001-01-01T00:00:00Z",
+  };
+
+  const { server, base } = await setupMockServer(async (req, res) => {
+    if (req.method === "GET" && req.url.startsWith("/zentao/api.php/v1/stories/47599")) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ...currentStory,
+          spec: postedParams ? postedParams.get("spec") : currentStory.spec,
+        })
+      );
+      return;
+    }
+
+    if (req.method === "GET" && req.url.includes("story-edit-47599-default-story.html")) {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(editPageHtml);
+      return;
+    }
+
+    if (req.method === "POST" && req.url.includes("story-edit-47599-default-story.html")) {
+      postedParams = new URLSearchParams(await readBody(req));
+      // 模拟禅道严格字面比对 lastEditedDate
+      if (postedParams.get("lastEditedDate") !== "0001-01-01 00:00:00") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ result: "fail", message: "并发编辑冲突：lastEditedDate 不一致" }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ result: "success", message: "保存成功" }));
+      return;
+    }
+
+    res.writeHead(404);
+    res.end();
+  });
+
+  const client = await connectMcp({
+    ZENTAO_BASE: base,
+    ZENTAO_ACCOUNT: "test_user",
+    ZENTAO_PASSWORD: "test_password",
+  });
+
+  try {
+    const result = await client.callTool({
+      name: "edit_draft_story",
+      arguments: {
+        story_id: 47599,
+        spec: "<p>通过解析真实表单更新的新描述</p>",
+      },
+    });
+
+    assert.notEqual(result.isError, true);
+    assert.ok(postedParams, "应当提交 story-edit 表单");
+    assert.equal(postedParams.get("lastEditedDate"), "0001-01-01 00:00:00");
+    assert.equal(postedParams.get("uid"), "real-form-uid-789");
+    assert.equal(postedParams.get("stages[0]"), "wait");
+    assert.deepEqual(postedParams.getAll("plan[]"), ["662"]);
+    assert.equal(postedParams.get("spec"), "<p>通过解析真实表单更新的新描述</p>");
+    assert.equal(postedParams.get("verify"), "旧验收标准");
+    assert.equal(postedParams.get("ttnetsafe"), "无");
+    assert.equal(postedParams.get("ttplan"), "inplan");
+    assert.equal(postedParams.get("ttisperformance"), "1");
+    assert.equal(postedParams.get("needNotReview"), "1");
+  } finally {
+    await client.close();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("unit/story: formatToZentaoDate 不对 0001-01-01 / 0000-00-00 零值日期做时区偏移", () => {
+  assert.equal(formatToZentaoDate("0001-01-01T00:00:00Z"), "0001-01-01 00:00:00");
+  assert.equal(formatToZentaoDate("0000-00-00T00:00:00Z"), "0000-00-00 00:00:00");
 });
 
 

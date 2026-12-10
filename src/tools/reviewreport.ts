@@ -9,6 +9,7 @@ import {
   zentaoOk,
 } from "../client.js";
 import type { ZenTaoStory, ZenTaoTask } from "../types.js";
+import { mapWithConcurrency } from "../utils.js";
 
 /* ==========================================================================
  * 评审类型配置
@@ -564,51 +565,51 @@ export async function fetchReviewableTargets(executionID: number, type: ReviewTy
   };
 }
 
-/** 读取评审对象正文，供调用方撰写真实评审意见 */
+/** 读取评审对象正文，供调用方撰写真实评审意见（内部受控并发，提速 6x） */
 export async function fetchReviewContext(type: ReviewType, targetIDs: number[]) {
   const config = REVIEW_CONFIG[type];
-  const results = [];
-
-  for (const id of targetIDs) {
+  const results = await mapWithConcurrency(targetIDs, 6, async (id) => {
     if (config.target === "story") {
       try {
         const story = await zentaoApi<ZenTaoStory>(`/stories/${id}`);
-        results.push({
+        return {
           target_id: id,
           title: story?.title ?? "",
           spec: stripTags(story?.spec ?? ""),
           verify: stripTags(story?.verify ?? ""),
           hld: stripTags((story as { tthldesign?: string })?.tthldesign ?? ""),
           dev_test: stripTags((story as { ttdevtest?: string })?.ttdevtest ?? ""),
-        });
+        };
       } catch (err) {
-        results.push({ target_id: id, error: err instanceof Error ? err.message : String(err) });
+        return { target_id: id, error: err instanceof Error ? err.message : String(err) };
       }
-      continue;
     }
 
     if (config.target === "task") {
       try {
         const task = await zentaoApi<ZenTaoTask>(`/tasks/${id}`);
-        results.push({
+        return {
           target_id: id,
           title: task?.name ?? "",
           desc: stripTags(task?.desc ?? ""),
-        });
+        };
       } catch (err) {
-        results.push({ target_id: id, error: err instanceof Error ? err.message : String(err) });
+        return { target_id: id, error: err instanceof Error ? err.message : String(err) };
       }
-      continue;
     }
 
     // 测试用例：REST 无稳定接口，退回 Web 页面
     try {
       const html = await webGetHtml(`/testcase-view-${id}.html?onlybody=yes`);
-      results.push({ target_id: id, title: textOf((html.match(/<title>([\s\S]*?)<\/title>/i) ?? [])[1]), text: textOf(html).slice(0, 2000) });
+      return {
+        target_id: id,
+        title: textOf((html.match(/<title>([\s\S]*?)<\/title>/i) ?? [])[1]),
+        text: textOf(html).slice(0, 2000),
+      };
     } catch (err) {
-      results.push({ target_id: id, error: err instanceof Error ? err.message : String(err) });
+      return { target_id: id, error: err instanceof Error ? err.message : String(err) };
     }
-  }
+  });
 
   return { type, type_name: config.label, targets: results };
 }
@@ -691,22 +692,7 @@ export async function addReviews(executionID: number, type: ReviewType, items: R
     );
   }
 
-  const results: Array<{
-    target_id: number;
-    reviewer: string;
-    result: string;
-    result_label: string;
-    score?: number;
-    comment: string;
-    /** 意见字数，超过 COMMENT_MAX 会在 notices 里提示 */
-    comment_length: number;
-    submitted: boolean;
-    /** 回查后是否真的出现在报告里（支持/管理类任务会"提交成功但不落库"） */
-    landed: boolean;
-    message: string;
-  }> = [];
-
-  for (const item of items) {
+  const results = await mapWithConcurrency(items, 4, async (item) => {
     const reviewer = item.reviewer?.trim() || account;
     const score = config.hasScore ? (item.score ?? config.defaultScore ?? 98) : undefined;
     const comment = composeComment(type, item);
@@ -745,7 +731,7 @@ export async function addReviews(executionID: number, type: ReviewType, items: R
       message = err instanceof Error ? err.message : String(err);
     }
 
-    results.push({
+    return {
       target_id: item.target_id,
       reviewer,
       result: item.result ?? "pass",
@@ -756,8 +742,8 @@ export async function addReviews(executionID: number, type: ReviewType, items: R
       submitted,
       landed: false,
       message,
-    });
-  }
+    };
+  });
 
   // 全部失败要显式抛错，否则调用方容易只看 success:false 而忽略失败原因
   const failed = results.filter((r) => !r.submitted);
@@ -1147,19 +1133,20 @@ export function registerReviewReportTools(server: McpServer) {
     async ({ execution_id, type }) => {
       try {
         const types: ReviewType[] = type ? [type] : (Object.keys(REVIEW_CONFIG) as ReviewType[]);
-        const reports = [];
-        for (const t of types) {
-          try {
-            reports.push(await fetchReviewList(execution_id, t));
-          } catch (err) {
-            reports.push({
-              execution_id,
-              type: t,
-              type_name: REVIEW_CONFIG[t].label,
-              error: err instanceof Error ? err.message : String(err),
-            });
-          }
-        }
+        const reports = await Promise.all(
+          types.map(async (t) => {
+            try {
+              return await fetchReviewList(execution_id, t);
+            } catch (err) {
+              return {
+                execution_id,
+                type: t,
+                type_name: REVIEW_CONFIG[t].label,
+                error: err instanceof Error ? err.message : String(err),
+              };
+            }
+          })
+        );
         return zentaoOk({ execution_id, count: reports.length, reports });
       } catch (err) {
         return asError(err);

@@ -1,3 +1,4 @@
+import { mergeFormPairs } from "./webForm.js";
 /** REST PUT 时只回填这些易被禅道清空的属性，不带回 title/spec/product 等。 */
 export const PRESERVE_KEYS = [
     "plan",
@@ -91,6 +92,13 @@ export function formatToZentaoDate(dateStr) {
     if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(dateStr)) {
         return dateStr;
     }
+    // 禅道从未编辑过的需求库里原始值为 0001-01-01 00:00:00 或 0000-00-00 00:00:00，
+    // REST API 会序列化成 0001-01-01T00:00:00Z。绝不能做时区换算（否则公元1年按上海 LMT 会偏移成 +08:05:43），
+    // 必须还原成字面零值以匹配防并发校验。
+    const zeroMatch = dateStr.trim().match(/^(000[01]-0[01]-0[01])[T ]00:00:00/);
+    if (zeroMatch) {
+        return `${zeroMatch[1]} 00:00:00`;
+    }
     const d = new Date(dateStr);
     if (isNaN(d.getTime()))
         return dateStr;
@@ -115,6 +123,102 @@ export function formatToZentaoDate(dateStr) {
         const pad = (n) => String(n).padStart(2, "0");
         return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
     }
+}
+/**
+ * 基于真实 story-edit 页面解析出来的原始表单字段叠加修改项。
+ *
+ * 关键保障：
+ * 1. `lastEditedDate`、`uid`、`stages[0]` 等防并发/隐藏字段 100% 保留页面字面原值（如 `0001-01-01 00:00:00`），
+ *    彻底杜绝 REST ISO 格式或时区换算导致的并发令牌拒绝；
+ * 2. 只覆盖用户显式传入的字段，未传入的原字段（包括 `plan[]` 和自定义字段）原封不动；
+ * 3. 仅当企业定制必填项（医疗风险、计划性质、提测演示等）在原表单为空时补上安全默认值。
+ */
+export function applyStoryUpdatesToFormFields(baseFields, updates) {
+    const hasKey = (key) => baseFields.some(([k]) => k === key);
+    const firstVal = (key) => baseFields.find(([k]) => k === key)?.[1] ?? "";
+    const overrides = [];
+    const overriddenSet = new Set();
+    const setOverride = (key, value) => {
+        overrides.push([key, value]);
+        overriddenSet.add(key);
+    };
+    for (const [key, raw] of Object.entries(updates)) {
+        if (raw === undefined || raw === null)
+            continue;
+        // 防并发令牌和隐藏 uid 永远以编辑页原值为准
+        if (key === "lastEditedDate" || key === "uid")
+            continue;
+        if (key === "plan") {
+            const planKey = hasKey("plan") && !hasKey("plan[]") ? "plan" : "plan[]";
+            if (Array.isArray(raw)) {
+                for (const p of raw)
+                    setOverride(planKey, String(p));
+            }
+            else {
+                setOverride(planKey, String(raw));
+            }
+            continue;
+        }
+        if (key === "reviewer") {
+            const revKey = hasKey("reviewer") && !hasKey("reviewer[]") ? "reviewer" : "reviewer[]";
+            const revs = (Array.isArray(raw) ? raw : [raw]).map(String).filter((s) => s.trim() !== "");
+            for (const r of revs)
+                setOverride(revKey, r);
+            if (revs.length > 0) {
+                setOverride("needNotReview", "0");
+            }
+            continue;
+        }
+        if (key === "assignedTo") {
+            setOverride("assignedTo", normalizeAssignedTo(raw) ?? "");
+            continue;
+        }
+        if (key === "ttisperformance") {
+            const s = String(raw).trim();
+            setOverride("ttisperformance", s === "2" || s === "是" || s.toLowerCase() === "yes" ? "2" : "1");
+            continue;
+        }
+        if (key === "ttplan") {
+            const s = String(raw).trim();
+            setOverride("ttplan", s === "outplan" || s === "计划外" ? "outplan" : "inplan");
+            continue;
+        }
+        if (key === "ttmedicalrisk" || key === "ttnetsafe") {
+            const val = String(raw);
+            setOverride("ttnetsafe", val);
+            if (hasKey("ttmedicalrisk"))
+                setOverride("ttmedicalrisk", val);
+            continue;
+        }
+        setOverride(key, String(raw));
+    }
+    // 补齐企业定制必填项默认值（仅当原表单值为空且用户未显式传入时）
+    if (!overriddenSet.has("ttnetsafe") && hasKey("ttnetsafe") && !firstVal("ttnetsafe").trim()) {
+        setOverride("ttnetsafe", "无");
+    }
+    if (!overriddenSet.has("ttmedicalrisk") && hasKey("ttmedicalrisk") && !firstVal("ttmedicalrisk").trim()) {
+        setOverride("ttmedicalrisk", "无");
+    }
+    if (!overriddenSet.has("ttplan") && hasKey("ttplan") && !firstVal("ttplan").trim()) {
+        setOverride("ttplan", "inplan");
+    }
+    if (!overriddenSet.has("ttisperformance") && hasKey("ttisperformance") && !firstVal("ttisperformance").trim()) {
+        setOverride("ttisperformance", "1");
+    }
+    if (!overriddenSet.has("ttisdatasafe") && hasKey("ttisdatasafe") && !firstVal("ttisdatasafe").trim()) {
+        setOverride("ttisdatasafe", "1");
+    }
+    if (!overriddenSet.has("ttisdesigncheck") && hasKey("ttisdesigncheck") && !firstVal("ttisdesigncheck").trim()) {
+        setOverride("ttisdesigncheck", "1");
+    }
+    // 若用户未指定评审人，且表单本身未勾选任何评审人，则补上 needNotReview=1 防止被拦截
+    if (!overriddenSet.has("needNotReview") && updates.reviewer === undefined) {
+        const hasReviewerSelected = baseFields.some(([k, v]) => (k === "reviewer" || k === "reviewer[]") && v.trim() !== "");
+        if (!hasReviewerSelected && firstVal("needNotReview") !== "1") {
+            setOverride("needNotReview", "1");
+        }
+    }
+    return mergeFormPairs(baseFields, overrides);
 }
 export function buildStoryEditForm(currentStory, updates) {
     const storyObj = currentStory;

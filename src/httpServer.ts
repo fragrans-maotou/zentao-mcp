@@ -6,8 +6,29 @@ import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { registerTools } from "./tools/index.js";
 import { runWithSessionContext, type ZentaoSessionContext } from "./client.js";
 
+export const ZENTAO_MCP_INSTRUCTIONS = `禅道 MCP 高效操作规范：
+1. 查 ID 与上下文优先用聚合/字典工具，减少盲翻页：
+   - 查人名对应账号：用 list_users(keyword="姓名")，勿向用户反问账号。
+   - 查模块 ID：用 list_modules(product_id, keyword="模块名")。
+   - 查迭代全貌（需求+任务+5类评审进度）：一次调 get_sprint_overview(execution_id)，替代多次串行查询。
+   - 查列表（list_stories / list_execution_tasks / list_products 等）支持 keyword 筛选，默认 compact=true 精简输出；需看全文时再调 get_story / get_task。
+2. 多条写操作一律用批量并发工具（省 10x~30x 轮次）：
+   - 批量拆任务：batch_create_tasks（默认 auto_link_stories=true 会自动补关联需求，必填 name + estimate>0 + estStarted + deadline；前端/后端子类型 subtask_type 仅 type="devel" 有效）。
+   - 批量改任务/改类型：batch_update_tasks / batch_set_task_type。
+   - 批量建需求并挂迭代：batch_create_stories(product, execution_id, stories)。
+3. 需求编辑规则：
+   - 草稿需求改内容：用 edit_draft_story（直改不升版，自动读取真实编辑页表单防并发令牌）。
+   - 激活需求改内容：用 change_story（走变更升版）；仅改属性用 update_story。
+4. 评审报告 SOP：
+   - 先 list_reviewable_targets → 再 get_review_context 读正文 → 再 add_reviews。
+   - 严禁只写“同意/通过”；简析 ≤80 字、意见 ≤120 字、总长 ≤200 字；hld/dd/tc 评分规范 95~98 分。
+5. 高危保护：delete_* 已禁用；close_* 与 unlink_story_from_execution 需先不带 confirm 预演，确认后再传 confirm=true。`;
+
 export function createMcpServer(): McpServer {
-  const server = new McpServer({ name: "zentao", version: "1.0.0" });
+  const server = new McpServer(
+    { name: "zentao", version: "1.0.0" },
+    { instructions: ZENTAO_MCP_INSTRUCTIONS }
+  );
   registerTools(server);
   return server;
 }
