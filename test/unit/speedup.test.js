@@ -39,7 +39,7 @@ test("unit/speedup: list_users 与 list_modules 支持关键词检索与内存�
         JSON.stringify({
           users: [
             { id: 1, account: "lihua", realname: "李华", role: "qa", pinyin: "lihua" },
-            { id: 2, account: "zhantt", realname: "詹涛涛", role: "pm", pinyin: "zhantaotao" },
+            { id: 2, account: "zhangsan", realname: "张三", role: "pm", pinyin: "zhangsan" },
             { id: 3, account: "olduser", realname: "已离职", deleted: "1" },
           ],
         })
@@ -78,9 +78,9 @@ test("unit/speedup: list_users 与 list_modules 支持关键词检索与内存�
     assert.equal(u1Data.users[0].account, "lihua");
 
     // 第二次查询应命中 5 分钟缓存，不再请求禅道
-    const u2 = await client.callTool({ name: "list_users", arguments: { keyword: "zhantt" } });
+    const u2 = await client.callTool({ name: "list_users", arguments: { keyword: "zhangsan" } });
     const u2Data = JSON.parse(u2.content[0].text);
-    assert.equal(u2Data.users[0].realname, "詹涛涛");
+    assert.equal(u2Data.users[0].realname, "张三");
     assert.equal(userHits, 1, "二次查询用户应命中内存缓存");
 
     // 模块查询（REST 404 后自动回退到 tree-ajaxGetOptionMenu 并缓存）
@@ -159,7 +159,7 @@ test("unit/speedup: list_execution_tasks 支持状态/指派人/需求/关键词
           total: 3,
           tasks: [
             { id: 901, name: "前端画板开发", type: "devel", ttsubtasktype: "develfront", status: "doing", story: 47536, assignedTo: { account: "lihua" }, estimate: 8 },
-            { id: 902, name: "后端接口开发", type: "devel", ttsubtasktype: "develback", status: "wait", story: 47536, assignedTo: "zhantt", estimate: 6 },
+            { id: 902, name: "后端接口开发", type: "devel", ttsubtasktype: "develback", status: "wait", story: 47536, assignedTo: "zhangsan", estimate: 6 },
             { id: 903, name: "回归测试", type: "test", status: "done", story: 47537, assignedTo: "lihua", estimate: 4 },
           ],
         })

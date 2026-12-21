@@ -265,7 +265,7 @@ function registerChangeStory(server: McpServer) {
       reviewer: z
         .union([z.array(z.string()), z.string()])
         .optional()
-        .describe("评审者账号，支持账号数组（如 [\"huangk\", \"zhantt\"]）或逗号分隔的字符串"),
+        .describe("评审者账号，支持账号数组（如 [\"lihua\", \"zhangsan\"]）或逗号分隔的字符串"),
       ttmedicalrisk: z.string().optional().describe("医疗风险和数据安全*"),
       ttisdatasafe: z.string().optional().describe("需数据安全评审（\"1\" 为是，\"0\" 为否）"),
       tthldesign: z.string().optional().describe("概要设计 (HLD)"),

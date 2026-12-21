@@ -24,7 +24,7 @@ git clone https://github.com/fragrans-maotou/zentao-mcp.git
 cd zentao-mcp
 
 # 仅需指定公司禅道地址即可启动（不配置个人账号密码）
-ZENTAO_BASE="http://192.168.1.150:88/zentao" docker compose up -d --build
+ZENTAO_BASE="http://your-zentao-host/zentao" docker compose up -d --build
 ```
 
 #### 方法 B：免 `git clone`，单文件 `docker-compose.yml` 直接从 GitHub 拉取构建
@@ -45,14 +45,14 @@ services:
       MCP_TRANSPORT: http
       MCP_HTTP_HOST: 0.0.0.0
       MCP_HTTP_PORT: 3000
-      ZENTAO_BASE: ${ZENTAO_BASE:-http://192.168.1.150:88/zentao}
+      ZENTAO_BASE: ${ZENTAO_BASE:-http://your-zentao-host/zentao}
       ZENTAO_DISABLE_LOCAL_FILE: "true"
 ```
 
 然后直接执行：
 
 ```bash
-ZENTAO_BASE="http://192.168.1.150:88/zentao" docker compose up -d --build
+ZENTAO_BASE="http://your-zentao-host/zentao" docker compose up -d --build
 ```
 
 #### 方法 C：不用 Docker，直接用 Node.js 启动
@@ -62,7 +62,7 @@ git clone https://github.com/fragrans-maotou/zentao-mcp.git
 cd zentao-mcp
 npm install
 npm run build
-MCP_HTTP_PORT=3000 ZENTAO_BASE="http://192.168.1.150:88/zentao" npm run start:http
+MCP_HTTP_PORT=3000 ZENTAO_BASE="http://your-zentao-host/zentao" npm run start:http
 ```
 
 #### 验证部署与常用运维命令
@@ -75,7 +75,7 @@ curl http://你的服务器IP:3000/health
 docker compose logs -f
 
 # 3. 拉取最新代码并重建更新容器
-git pull && ZENTAO_BASE="http://192.168.1.150:88/zentao" docker compose up -d --build
+git pull && ZENTAO_BASE="http://your-zentao-host/zentao" docker compose up -d --build
 
 # 4. 停止并移除容器
 docker compose down
@@ -151,7 +151,7 @@ docker compose down
 
 | 环境变量 | 必填 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `ZENTAO_BASE` | 是 | - | 公司禅道地址，如 `http://192.168.1.150:88/zentao`（客户端也可通过 `X-Zentao-Base` 或 `?base=` 覆盖） |
+| `ZENTAO_BASE` | 是 | - | 公司禅道地址，如 `http://your-zentao-host/zentao`（客户端也可通过 `X-Zentao-Base` 或 `?base=` 覆盖） |
 | `MCP_TRANSPORT` | 否 | `stdio` | 设为 `http`（或传入 `--http` 参数）时启动远程 HTTP/SSE 中心服务 |
 | `MCP_HTTP_PORT` | 否 | `3000` | HTTP/SSE 监听端口 |
 | `MCP_HTTP_HOST` | 否 | `0.0.0.0` | HTTP/SSE 监听地址 |

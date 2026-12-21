@@ -58,7 +58,7 @@ function listHtml({ extraRecord = false } = {}) {
       <td class='strict-lineheight'>
         <div>
           <div style="font-weight: bold;color:#000">
-            <span class="action-actor">詹涛涛</span>
+            <span class="action-actor">张三</span>
             <span class="action-time">2026-10-27 18:54:25</span>
             <span style="margin-left:10px;" class="text-danger">不通过</span>
             <a href='/zentao/reviewreport-reqedit-47591-3267058.html?onlybody=yes' class='iframe'></a>
@@ -262,7 +262,7 @@ test("unit/reviewreport: 列表解析正确处理 rowspan（第二行没有模�
     assert.equal(report.items[1].module, "模块A");
     assert.equal(report.items[1].title, "生成教学案例AI能力开发");
     assert.equal(report.items[1].review_count, "1");
-    assert.equal(report.items[1].reviews[0].reviewer, "詹涛涛");
+    assert.equal(report.items[1].reviews[0].reviewer, "张三");
     assert.equal(report.items[1].reviews[0].result, "不通过");
     assert.equal(report.items[1].reviews[0].is_myself, false);
     assert.equal(report.items[1].reviews[0].comment, "需补充验收标准");
@@ -471,7 +471,7 @@ test("unit/reviewreport: edit_review 想改评审人时如实告知改不了", {
   try {
     const res = await client.callTool({
       name: "edit_review",
-      arguments: { type: "req", target_id: 47570, review_id: 3267160, reviewer: "zt" },
+      arguments: { type: "req", target_id: 47570, review_id: 3267160, reviewer: "zhangsan" },
     });
     const data = JSON.parse(res.content[0].text);
     assert.equal(data.reviewer, "lihua", "评审人字段是 disabled，服务端会忽略");
