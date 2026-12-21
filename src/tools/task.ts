@@ -611,7 +611,7 @@ function registerListExecutionTasks(server: McpServer) {
         .string()
         .optional()
         .describe("按任务状态筛选：wait(未开始), doing(进行中), done(已完成), pause(已暂停), cancel(已取消), closed(已关闭)"),
-      assignedTo: z.string().optional().describe("按指派人账号筛选（如 wwd）"),
+      assignedTo: z.string().optional().describe("按指派人账号筛选（如 lihua）"),
       story: z.number().int().optional().describe("按关联需求 ID 筛选"),
       type: z.enum(TASK_TYPE_VALUES).optional().describe("按任务类型筛选"),
       keyword: z.string().optional().describe("按任务名称或 ID 关键词筛选"),

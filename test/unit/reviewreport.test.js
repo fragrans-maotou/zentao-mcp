@@ -32,7 +32,7 @@ function listHtml({ extraRecord = false } = {}) {
       <td class='strict-lineheight'>
         <div>
           <div class="alert-warning" style="font-weight: bold;color:#000;">
-            <span class="action-actor">王文蝶</span>
+            <span class="action-actor">李华</span>
             <span class="action-time">2026-10-28 10:42:47</span>
             <span style="margin-left:10px;" class="text-success ">评审通过</span>
             <a href='/zentao/reviewreport-reqedit-47570-3267160.html?onlybody=yes' class='iframe'></a>
@@ -97,7 +97,7 @@ const ADD_FORM_HTML = `<!DOCTYPE html><html><body>
   </select>
   <select name='reviewer[1]' id='reviewer1'>
     <option value='' selected='selected'></option>
-    <option value='wwd' title='W:王文蝶'>W:王文蝶</option>
+    <option value='lihua' title='L:李华'>L:李华</option>
   </select>
   <select name='result[1]' id='result1'>
     <option value='' title=''></option>
@@ -112,7 +112,7 @@ const ADD_FORM_HTML = `<!DOCTYPE html><html><body>
 const EDIT_FORM_HTML = `<!DOCTYPE html><html><body>
 <form method='post' target='hiddenwin'>
   <select name='reviewer' id='reviewer' disabled>
-    <option value='wwd' selected='selected' title='W:王文蝶'>W:王文蝶</option>
+    <option value='lihua' selected='selected' title='L:李华'>L:李华</option>
   </select>
   <select name='result' id='result'>
     <option value='pass' selected='selected' title='评审通过'>评审通过</option>
@@ -141,7 +141,7 @@ function hldListHtml(scores) {
       <td class='strict-lineheight'>
         <div>
           <div style="font-weight: bold;color:#000">
-            <span class="action-actor">王文蝶</span>
+            <span class="action-actor">李华</span>
             <span class="action-time">2026-10-28 10:42:47</span>
             <span class="text-success">评审通过</span>
             <span class="action-score">${score}分</span>
@@ -186,7 +186,7 @@ function hldEditForm(score) {
   return `<!DOCTYPE html><html><body>
 <form method='post' target='hiddenwin'>
   <select name='reviewer' id='reviewer' disabled>
-    <option value='wwd' selected='selected' title='W:王文蝶'>W:王文蝶</option>
+    <option value='lihua' selected='selected' title='L:李华'>L:李华</option>
   </select>
   <select name='result' id='result'>
     <option value='pass' selected='selected' title='评审通过'>评审通过</option>
@@ -251,7 +251,7 @@ test("unit/reviewreport: 列表解析正确处理 rowspan（第二行没有模�
     assert.equal(report.items[0].module, "模块A");
     assert.equal(report.items[0].title, "门户机构注册");
     assert.deepEqual(report.items[0].labels, ["计划内"]);
-    assert.equal(report.items[0].reviews[0].reviewer, "王文蝶");
+    assert.equal(report.items[0].reviews[0].reviewer, "李华");
     assert.equal(report.items[0].reviews[0].review_id, 3267160);
     assert.equal(report.items[0].reviews[0].is_myself, true);
     assert.equal(report.items[0].reviews[0].comment, "评审通过，无异议。");
@@ -451,7 +451,7 @@ test("unit/reviewreport: edit_review 保留未修改字段，只覆盖传入项"
 
     const params = new URLSearchParams(captured);
     assert.equal(params.get("comment"), "改为有条件通过");
-    assert.equal(params.get("reviewer"), "wwd", "未传 reviewer 时应沿用原值");
+    assert.equal(params.get("reviewer"), "lihua", "未传 reviewer 时应沿用原值");
     assert.equal(params.get("result"), "pass", "未传 result 时应沿用原值");
     assert.equal(params.get("uid"), "abc123", "隐藏令牌要一并带回");
   } finally {
@@ -474,7 +474,7 @@ test("unit/reviewreport: edit_review 想改评审人时如实告知改不了", {
       arguments: { type: "req", target_id: 47570, review_id: 3267160, reviewer: "zt" },
     });
     const data = JSON.parse(res.content[0].text);
-    assert.equal(data.reviewer, "wwd", "评审人字段是 disabled，服务端会忽略");
+    assert.equal(data.reviewer, "lihua", "评审人字段是 disabled，服务端会忽略");
     assert.match(data.notices.join(" "), /评审人无法通过编辑修改/);
   } finally {
     await client.close();

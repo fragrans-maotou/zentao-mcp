@@ -51,7 +51,7 @@ test("unit/prod: REST 401 与 Web user-login 会话过期时自动清缓存重�
             <tr>
               <td>核心模块</td>
               <td><a href="/zentao/execution-storyView-101.html">#101 自动重登成功需求</a></td>
-              <td><div class="alert-warning"><span class="action-actor">王文蝶</span><span class="text-success">评审通过</span></div><div class="text-muted">通过</div></td>
+              <td><div class="alert-warning"><span class="action-actor">李华</span><span class="text-success">评审通过</span></div><div class="text-muted">通过</div></td>
               <td>1</td>
               <td></td>
             </tr>
@@ -68,7 +68,7 @@ test("unit/prod: REST 401 与 Web user-login 会话过期时自动清缓存重�
 
   const client = await connectMcp({
     ZENTAO_BASE: base,
-    ZENTAO_ACCOUNT: "wwd",
+    ZENTAO_ACCOUNT: "lihua",
     ZENTAO_PASSWORD: "secret",
   });
 

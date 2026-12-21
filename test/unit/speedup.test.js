@@ -38,7 +38,7 @@ test("unit/speedup: list_users 与 list_modules 支持关键词检索与内存�
       res.end(
         JSON.stringify({
           users: [
-            { id: 1, account: "wwd", realname: "王文蝶", role: "qa", pinyin: "wangwendie" },
+            { id: 1, account: "lihua", realname: "李华", role: "qa", pinyin: "lihua" },
             { id: 2, account: "zhantt", realname: "詹涛涛", role: "pm", pinyin: "zhantaotao" },
             { id: 3, account: "olduser", realname: "已离职", deleted: "1" },
           ],
@@ -65,17 +65,17 @@ test("unit/speedup: list_users 与 list_modules 支持关键词检索与内存�
 
   const client = await connectMcp({
     ZENTAO_BASE: base,
-    ZENTAO_ACCOUNT: "wwd",
+    ZENTAO_ACCOUNT: "lihua",
     ZENTAO_PASSWORD: "secret",
   });
 
   try {
-    const u1 = await client.callTool({ name: "list_users", arguments: { keyword: "王文蝶" } });
+    const u1 = await client.callTool({ name: "list_users", arguments: { keyword: "李华" } });
     assert.notEqual(u1.isError, true);
     const u1Data = JSON.parse(u1.content[0].text);
     assert.equal(u1Data.total, 2); // deleted 用户被过滤
     assert.equal(u1Data.matched, 1);
-    assert.equal(u1Data.users[0].account, "wwd");
+    assert.equal(u1Data.users[0].account, "lihua");
 
     // 第二次查询应命中 5 分钟缓存，不再请求禅道
     const u2 = await client.callTool({ name: "list_users", arguments: { keyword: "zhantt" } });
@@ -129,7 +129,7 @@ test("unit/speedup: list_stories 默认 compact=true 压缩长 HTML 并支持 ke
 
   const client = await connectMcp({
     ZENTAO_BASE: base,
-    ZENTAO_ACCOUNT: "wwd",
+    ZENTAO_ACCOUNT: "lihua",
     ZENTAO_PASSWORD: "secret",
   });
 
@@ -158,9 +158,9 @@ test("unit/speedup: list_execution_tasks 支持状态/指派人/需求/关键词
         JSON.stringify({
           total: 3,
           tasks: [
-            { id: 901, name: "前端画板开发", type: "devel", ttsubtasktype: "develfront", status: "doing", story: 47536, assignedTo: { account: "wwd" }, estimate: 8 },
+            { id: 901, name: "前端画板开发", type: "devel", ttsubtasktype: "develfront", status: "doing", story: 47536, assignedTo: { account: "lihua" }, estimate: 8 },
             { id: 902, name: "后端接口开发", type: "devel", ttsubtasktype: "develback", status: "wait", story: 47536, assignedTo: "zhantt", estimate: 6 },
-            { id: 903, name: "回归测试", type: "test", status: "done", story: 47537, assignedTo: "wwd", estimate: 4 },
+            { id: 903, name: "回归测试", type: "test", status: "done", story: 47537, assignedTo: "lihua", estimate: 4 },
           ],
         })
       );
@@ -172,14 +172,14 @@ test("unit/speedup: list_execution_tasks 支持状态/指派人/需求/关键词
 
   const client = await connectMcp({
     ZENTAO_BASE: base,
-    ZENTAO_ACCOUNT: "wwd",
+    ZENTAO_ACCOUNT: "lihua",
     ZENTAO_PASSWORD: "secret",
   });
 
   try {
     const res = await client.callTool({
       name: "list_execution_tasks",
-      arguments: { execution_id: 1507, assignedTo: "wwd", story: 47536 },
+      arguments: { execution_id: 1507, assignedTo: "lihua", story: 47536 },
     });
     assert.notEqual(res.isError, true);
     const data = JSON.parse(res.content[0].text);
@@ -245,7 +245,7 @@ test("unit/speedup: batch_create_tasks 自动补关联缺失需求并并发创�
 
   const client = await connectMcp({
     ZENTAO_BASE: base,
-    ZENTAO_ACCOUNT: "wwd",
+    ZENTAO_ACCOUNT: "lihua",
     ZENTAO_PASSWORD: "secret",
   });
 
@@ -297,7 +297,7 @@ test("unit/speedup: batch_create_stories 批量建需求并一键关联到迭代
 
   const client = await connectMcp({
     ZENTAO_BASE: base,
-    ZENTAO_ACCOUNT: "wwd",
+    ZENTAO_ACCOUNT: "lihua",
     ZENTAO_PASSWORD: "secret",
   });
 
@@ -360,7 +360,7 @@ test("unit/speedup: get_sprint_overview 一次并发返回执行全景（详情+
 
   const client = await connectMcp({
     ZENTAO_BASE: base,
-    ZENTAO_ACCOUNT: "wwd",
+    ZENTAO_ACCOUNT: "lihua",
     ZENTAO_PASSWORD: "secret",
   });
 

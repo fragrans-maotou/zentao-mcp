@@ -44,7 +44,7 @@ function parseUsersFromOptionsHtml(html) {
             continue;
         seen.add(account);
         const label = decodeHtmlEntities(m[2] ?? "").replace(/<[^>]+>/g, "").trim();
-        // 禅道下拉项通常为 "W:王文蝶" 或 "王文蝶"
+        // 禅道下拉项通常为 "L:李华" 或 "李华"
         const realname = label.replace(/^[A-Za-z]:\s*/, "").trim() || account;
         const keys = extractHtmlAttr(attrs, "data-keys") ?? "";
         users.push({
@@ -201,8 +201,8 @@ async function fetchProductModules(productId, type, refresh = false) {
 }
 export function registerMetaTools(server) {
     // 1. 用户字典查询（姓名 <-> 账号映射，5 分钟内存缓存）
-    server.tool("list_users", "查询禅道用户列表并支持按姓名/账号/拼音模糊检索（内置 5 分钟内存缓存）。用于快速把中文姓名（如「王文蝶」）解析成指派/评审账号（如 wwd），无需向用户反问账号。", {
-        keyword: z.string().optional().describe("按姓名、账号或拼音关键词模糊筛选（如「王文蝶」或「wwd」）"),
+    server.tool("list_users", "查询禅道用户列表并支持按姓名/账号/拼音模糊检索（内置 5 分钟内存缓存）。用于快速把中文姓名（如「李华」）解析成指派/评审账号（如 lihua），无需向用户反问账号。", {
+        keyword: z.string().optional().describe("按姓名、账号或拼音关键词模糊筛选（如「李华」或「lihua」）"),
         limit: z.number().int().min(1).max(200).optional().default(50).describe("最多返回条数，默认 50"),
         refresh: z.boolean().optional().default(false).describe("设为 true 强制跳过缓存重新拉取"),
     }, async ({ keyword, limit = 50, refresh = false }) => {

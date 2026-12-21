@@ -186,7 +186,7 @@ function findTable(html, id) {
  *
  * 每条记录形如：
  *   <div class="alert-warning" ...>          ← 本人记录才有 alert-warning
- *     <span class="action-actor">王文蝶</span>
+ *     <span class="action-actor">李华</span>
  *     <span class="action-time">2026-10-28 10:42:47</span>
  *     <span class="text-success">评审通过</span>
  *     <span class="action-score">98分</span>
